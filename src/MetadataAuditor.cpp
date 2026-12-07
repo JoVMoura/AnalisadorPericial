@@ -290,7 +290,6 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
                 if (chunk_type == "tEXt") {
                     value.assign(null_it + 1, data.end());
                 } else {
-                    // iTXt: keyword \0 comp_flag(1) \0 comp_method(1) \0 lang \0 trans_kw \0 text
                     size_t pos = static_cast<size_t>(std::distance(data.begin(), null_it)) + 1;
                     if (pos + 2 < data.size() && data[pos] == 0) {
                         size_t nulls_found = 0;
@@ -471,15 +470,25 @@ void MetadataAuditor::computeScoreAndFlags(MetadataAuditResult& result) {
         );
     }
 
-    const bool has_any_metadata = result.has_exif || result.has_xmp ||
-                                  result.has_png_chunks || result.has_c2pa_manifest;
+    const bool has_provenance_metadata = result.has_exif || result.has_xmp || result.has_c2pa_manifest;
+    const bool has_any_metadata = has_provenance_metadata || result.has_png_chunks;
 
-    double score = 0.85; // Base neutra-positiva para arquivo sem anomalias explícitas
+    double score = 0.85;
 
     if (!has_any_metadata) {
         // Arquivo sem metadados: reduz peso da camada para delegar decisão aos sinais físicos
         score = 0.45;
         result.confidence_weight = 0.35;
+    } else if (result.is_valid_png && !has_provenance_metadata) {
+        // PNG contendo apenas chunks estruturais (ex.: pHYs) sem EXIF/XMP: típica exportação de editor
+        score = 0.55;
+        result.confidence_weight = 0.55;
+        result.findings.push_back(
+            "Arquivo em formato PNG sem metadados originais de câmera (EXIF/XMP ausentes): indício de re-exportação."
+        );
+        if (result.png_dpi == 300 || result.png_dpi == 600 || result.png_dpi == 1200) {
+            score -= 0.10;
+        }
     } else {
         result.confidence_weight = 0.85;
         if (result.has_camera_tags && (!result.is_valid_jpeg || !result.is_standard_ijg_dqt)) {
@@ -487,10 +496,10 @@ void MetadataAuditor::computeScoreAndFlags(MetadataAuditResult& result) {
         }
     }
 
-    if (result.timestamp_mismatch)      score -= 0.15;
+    if (result.timestamp_mismatch)       score -= 0.15;
     if (result.has_editing_software_tag) score -= 0.35;
-    if (result.has_xmp_edit_history)    score -= 0.35;
-    if (result.dqt_exif_contradiction)  score -= 0.45;
+    if (result.has_xmp_edit_history)     score -= 0.35;
+    if (result.dqt_exif_contradiction)   score -= 0.45;
 
     // Evidência explícita de IA (ex.: prompt Stable Diffusion no PNG ou tag XMP) eleva a certeza
     // da camada de metadados e derruba o score de autenticidade para o piso crítico

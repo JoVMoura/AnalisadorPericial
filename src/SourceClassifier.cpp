@@ -9,7 +9,6 @@ namespace {
 
 constexpr double PI = 3.14159265358979323846;
 
-// Vizinhança 5x5 excluindo o pixel central (0,0) -> K = 24 vizinhos
 struct Offset { int dy; int dx; };
 
 constexpr std::array<Offset, 24> NEIGHBOR_OFFSETS = {{
@@ -20,14 +19,13 @@ constexpr std::array<Offset, 24> NEIGHBOR_OFFSETS = {{
     { 2, -2}, { 2, -1}, { 2, 0}, { 2, 1}, { 2, 2}
 }};
 
-// Inicializa o kernel simétrico de interpolação bilinear 3x3 dentro da janela 5x5
 std::vector<double> initialBilinearKernel() {
     std::vector<double> alpha(24, 0.0);
     for (size_t k = 0; k < NEIGHBOR_OFFSETS.size(); ++k) {
         int dy = std::abs(NEIGHBOR_OFFSETS[k].dy);
         int dx = std::abs(NEIGHBOR_OFFSETS[k].dx);
         if (dy <= 1 && dx <= 1) {
-            alpha[k] = (dy + dx == 1) ? 0.20 : 0.05; // Soma = 4*0.20 + 4*0.05 = 1.0
+            alpha[k] = (dy + dx == 1) ? 0.20 : 0.05;
         }
     }
     return alpha;
@@ -46,13 +44,12 @@ std::string sourceToString(DeclaredSource s) {
 
 SourceClassificationResult SourceClassifier::analyze(const cv::Mat& bgr_image,
                                                      DeclaredSource declared,
+                                                     const MetadataAuditResult* metadata,
                                                      int em_iterations) {
     CV_Assert(!bgr_image.empty() && bgr_image.channels() == 3);
 
     SourceClassificationResult result;
 
-    // Seleciona recorte central de até 512x512 alinhado a coordenadas pares
-    // para preservar a fase da grade Bayer e garantir convergência rápida do WLS
     const int crop_w = std::min(512, bgr_image.cols) & ~1;
     const int crop_h = std::min(512, bgr_image.rows) & ~1;
     const int start_x = ((bgr_image.cols - crop_w) / 2) & ~1;
@@ -63,11 +60,11 @@ SourceClassificationResult SourceClassifier::analyze(const cv::Mat& bgr_image,
     // 1. Executa o algoritmo EM de Popescu & Farid nos canais B, G, R
     result.cfa = evaluateBayerPeriodicity(roi, em_iterations);
 
-    // 2. Extrai assinaturas complementares de ruído físico (flat floor, 1D scanner, multiplicativo)
+    // 2. Extrai assinaturas complementares de ruído físico
     analyzePhysicalNoiseSignatures(bgr_image, result);
 
-    // 3. Calcula probabilidades Bayesianas das fontes e avalia consistência com a alegação
-    computeClassProbabilitiesAndScore(declared, result);
+    // 3. Calcula probabilidades Bayesianas integrando evidências físicas e metadados estruturais
+    computeClassProbabilitiesAndScore(declared, metadata, result);
 
     return result;
 }
@@ -77,13 +74,12 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
                                                   std::vector<double>& out_kernel) {
     const int rows = channel_64f.rows;
     const int cols = channel_64f.cols;
-    const int pad = 2; // Raio da janela 5x5
+    const int pad = 2;
     const int valid_h = rows - 2 * pad;
     const int valid_w = cols - 2 * pad;
     const int N = valid_h * valid_w;
     constexpr int K = 24;
 
-    // Monta matriz de observações X (N x 24) e vetor alvo y (N x 1)
     cv::Mat X(N, K, CV_64F);
     std::vector<double> y(N);
 
@@ -105,15 +101,14 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
     std::vector<double> weights(N, 0.5);
     std::vector<double> residuals(N, 0.0);
 
-    double sigma_sq = 4.0;               // Variância inicial do modelo interpolado M1
-    constexpr double p0 = 1.0 / 256.0;   // Densidade uniforme do modelo outlier M2
+    double sigma_sq = 4.0;
+    constexpr double p0 = 1.0 / 256.0;
 
     cv::Mat XtWX(K, K, CV_64F);
     cv::Mat XtWy(K, 1, CV_64F);
     cv::Mat alpha_mat(K, 1, CV_64F);
 
     for (int iter = 0; iter < max_iterations; ++iter) {
-        // --- PASSO E (Expectation): calcula probabilidade posterior w_i ---
         const double norm_factor = 1.0 / std::sqrt(2.0 * PI * sigma_sq);
         const double inv_two_sigma_sq = 1.0 / (2.0 * sigma_sq);
         double sum_w = 0.0;
@@ -135,7 +130,6 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
 
         if (sum_w < 10.0) break;
 
-        // --- PASSO M (Maximization): Mínimos Quadrados Ponderados (X^T W X) alpha = X^T W y ---
         XtWX.setTo(0.0);
         XtWy.setTo(0.0);
 
@@ -144,8 +138,6 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
             if (w < 1e-6) continue;
 
             const double* x_ptr = X.ptr<double>(i);
-            const double wy = w * y[i];
-
             for (int r = 0; r < K; ++r) {
                 const double wxr = w * x_ptr[r];
                 XtWy.at<double>(r, 0) += wxr * y[i];
@@ -156,7 +148,6 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
             }
         }
 
-        // Preenche triângulo inferior e adiciona regularização ridge mínima
         for (int r = 0; r < K; ++r) {
             XtWX.at<double>(r, r) += 1e-5;
             for (int c = 0; c < r; ++c) {
@@ -173,7 +164,6 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
             alpha[k] = new_a;
         }
 
-        // Atualiza variância sigma^2 com piso de estabilidade
         double weighted_err_sq = 0.0;
         for (int i = 0; i < N; ++i) {
             weighted_err_sq += weights[i] * residuals[i] * residuals[i];
@@ -185,7 +175,6 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
 
     out_kernel = alpha;
 
-    // Reconstrói o mapa 2D de probabilidades posteriores w(x,y)
     cv::Mat prob_map(valid_h, valid_w, CV_64F);
     for (int r = 0; r < valid_h; ++r) {
         std::memcpy(prob_map.ptr<double>(r), &weights[r * valid_w], valid_w * sizeof(double));
@@ -196,14 +185,13 @@ cv::Mat SourceClassifier::runEmDemosaicingChannel(const cv::Mat& channel_64f,
 double SourceClassifier::measureSpectrumBayerPeaks(const cv::Mat& prob_map,
                                                    bool check_diagonal,
                                                    bool check_axial,
+                                                   double* out_prominence,
                                                    cv::Mat* out_log_spectrum) {
-    // 1. Remove média DC e aplica janela de Hann 2D para evitar vazamento espectral de borda
     cv::Mat centered = prob_map - cv::mean(prob_map)[0];
     cv::Mat hann;
     cv::createHanningWindow(hann, centered.size(), CV_64F);
     cv::Mat windowed = centered.mul(hann);
 
-    // 2. DFT 2D de precisão dupla
     cv::Mat complex_spec;
     cv::dft(windowed, complex_spec, cv::DFT_COMPLEX_OUTPUT);
 
@@ -215,8 +203,8 @@ double SourceClassifier::measureSpectrumBayerPeaks(const cv::Mat& prob_map,
     const int H = mag.rows;
     const int W = mag.cols;
 
-    // Helper para ler o pico máximo numa vizinhança 3x3 ao redor de (fy, fx) não-centralizado
-    auto localPeak = [&](int cy, int cx) -> double {
+    // Mede o pico 3x3 e a sua proeminência real contra o anel externo (raio 3..6)
+    auto localPeakAndProminence = [&](int cy, int cx) -> std::pair<double, double> {
         double best = 0.0;
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
@@ -225,23 +213,41 @@ double SourceClassifier::measureSpectrumBayerPeaks(const cv::Mat& prob_map,
                 best = std::max(best, mag.at<double>(y, x));
             }
         }
-        return best;
+
+        std::vector<double> ring;
+        ring.reserve(160);
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                if (std::abs(dy) <= 1 && std::abs(dx) <= 1) continue;
+                int y = (cy + dy + H) % H;
+                int x = (cx + dx + W) % W;
+                ring.push_back(mag.at<double>(y, x));
+            }
+        }
+        double ring_p90 = 1e-9;
+        if (!ring.empty()) {
+            size_t idx = (ring.size() * 90) / 100;
+            std::nth_element(ring.begin(), ring.begin() + idx, ring.end());
+            ring_p90 = std::max(1e-9, ring[idx]);
+        }
+        return {best, best / ring_p90};
     };
 
-    // Frequências de Nyquist no espectro não-deslocado:
-    // (0.5, 0.5) -> (H/2, W/2)
-    // (0.5, 0.0) -> (H/2, 0)
-    // (0.0, 0.5) -> (0, W/2)
     double target_peak = 0.0;
+    double best_prominence = 0.0;
+
     if (check_diagonal) {
-        target_peak = std::max(target_peak, localPeak(H / 2, W / 2));
+        auto [pk, prom] = localPeakAndProminence(H / 2, W / 2);
+        target_peak = std::max(target_peak, pk);
+        best_prominence = std::max(best_prominence, prom);
     }
     if (check_axial) {
-        target_peak = std::max(target_peak, localPeak(H / 2, 0));
-        target_peak = std::max(target_peak, localPeak(0, W / 2));
+        auto [pk1, prom1] = localPeakAndProminence(H / 2, 0);
+        auto [pk2, prom2] = localPeakAndProminence(0, W / 2);
+        target_peak = std::max({target_peak, pk1, pk2});
+        best_prominence = std::max({best_prominence, prom1, prom2});
     }
 
-    // Calcula mediana do espectro nas altas frequências (exclui DC e os próprios picos alvo)
     std::vector<double> bg_samples;
     bg_samples.reserve((H * W) / 4);
     for (int r = H / 8; r < H - H / 8; r += 2) {
@@ -259,7 +265,10 @@ double SourceClassifier::measureSpectrumBayerPeaks(const cv::Mat& prob_map,
         median_bg = std::max(1e-9, bg_samples[bg_samples.size() / 2]);
     }
 
-    // Opcionalmente exporta espectro deslocado (FFT Shift) em escala logarítmica para visualização
+    if (out_prominence) {
+        *out_prominence = best_prominence;
+    }
+
     if (out_log_spectrum) {
         cv::Mat log_mag;
         cv::log(mag + 1.0, log_mag);
@@ -286,7 +295,7 @@ CfaEmMetrics SourceClassifier::evaluateBayerPeriodicity(const cv::Mat& bgr_roi, 
     cv::Mat bgr_64f;
     bgr_roi.convertTo(bgr_64f, CV_64F);
     std::vector<cv::Mat> ch(3);
-    cv::split(bgr_64f, ch); // 0=B, 1=G, 2=R
+    cv::split(bgr_64f, ch);
 
     std::vector<double> k_b, k_g, k_r;
     cv::Mat prob_b = runEmDemosaicingChannel(ch[0], em_iterations, k_b);
@@ -295,22 +304,20 @@ CfaEmMetrics SourceClassifier::evaluateBayerPeriodicity(const cv::Mat& bgr_roi, 
 
     metrics.probability_map_green = prob_g;
 
+    double prom_g = 0.0, prom_r = 0.0, prom_b = 0.0;
     cv::Mat log_spec_g;
-    // Canal Verde tem grade quincunx (pico diagonal em 0.5, 0.5)
-    metrics.green_diagonal_peak_snr = measureSpectrumBayerPeaks(prob_g, true, false, &log_spec_g);
+    metrics.green_diagonal_peak_snr = measureSpectrumBayerPeaks(prob_g, true, false, &prom_g, &log_spec_g);
 
-    // Canais Vermelho e Azul têm grade retangular 2x2 (picos axiais e diagonais)
-    double peak_r = measureSpectrumBayerPeaks(prob_r, true, true, nullptr);
-    double peak_b = measureSpectrumBayerPeaks(prob_b, true, true, nullptr);
+    double peak_r = measureSpectrumBayerPeaks(prob_r, true, true, &prom_r, nullptr);
+    double peak_b = measureSpectrumBayerPeaks(prob_b, true, true, &prom_b, nullptr);
     metrics.rb_axial_peak_snr = 0.5 * (peak_r + peak_b);
 
     metrics.combined_cfa_score = std::max(metrics.green_diagonal_peak_snr,
                                           0.6 * metrics.green_diagonal_peak_snr + 0.4 * metrics.rb_axial_peak_snr);
+    metrics.peak_prominence = std::max({prom_g, prom_r, prom_b});
 
-    // Imagens com demosaicing Bayer íntegro apresentam SNR espectral > 4.8
-    metrics.cfa_grid_detected = (metrics.combined_cfa_score > 4.8);
+    metrics.cfa_grid_detected = (metrics.combined_cfa_score > 4.8 && metrics.peak_prominence > 1.35);
 
-    // Gera mapa de calor do espectro FFT do mapa EM (onde os picos nos cantos confirmam CFA)
     cv::Mat norm_spec, spec_8u;
     cv::normalize(log_spec_g, norm_spec, 0, 255, cv::NORM_MINMAX);
     norm_spec.convertTo(spec_8u, CV_8U);
@@ -323,9 +330,8 @@ void SourceClassifier::analyzePhysicalNoiseSignatures(const cv::Mat& bgr_image,
                                                       SourceClassificationResult& result) {
     cv::Mat gray, gray_64f;
     cv::cvtColor(bgr_image, gray, cv::COLOR_BGR2GRAY);
-    gray.convertTo(gray_64f, CV_64F); // Escala 0..255
+    gray.convertTo(gray_64f, CV_64F);
 
-    // Filtro passa-alta de 2ª ordem para isolar ruído de sensor
     static const cv::Mat hp_kernel = (cv::Mat_<double>(3, 3) <<
         -1.0,  2.0, -1.0,
          2.0, -4.0,  2.0,
@@ -334,7 +340,6 @@ void SourceClassifier::analyzePhysicalNoiseSignatures(const cv::Mat& bgr_image,
     cv::Mat residual;
     cv::filter2D(gray_64f, residual, CV_64F, hp_kernel, cv::Point(-1, -1), 0.0, cv::BORDER_REFLECT_101);
 
-    // 1. Mede ruído em regiões planas (baixo gradiente Sobel) para separar Print de Sensor Óptico
     cv::Mat gx, gy, grad_mag;
     cv::Sobel(gray_64f, gx, CV_64F, 1, 0, 3);
     cv::Sobel(gray_64f, gy, CV_64F, 0, 1, 3);
@@ -355,8 +360,6 @@ void SourceClassifier::analyzePhysicalNoiseSignatures(const cv::Mat& bgr_image,
     }
     result.flat_region_noise_std = (flat_count > 100) ? std::sqrt(sq_sum / flat_count) : 0.0;
 
-    // 2. Anisotropia Linear 1D (Khanna et al., 2009):
-    // Scanners lineares produzem ruído correlacionado ao longo das linhas ou colunas
     cv::Scalar mean_res, std_res;
     cv::meanStdDev(residual, mean_res, std_res);
     double total_var = std_res[0] * std_res[0] + 1e-12;
@@ -369,13 +372,10 @@ void SourceClassifier::analyzePhysicalNoiseSignatures(const cv::Mat& bgr_image,
     cv::meanStdDev(row_means, m_r, s_r);
     cv::meanStdDev(col_means, m_c, s_c);
 
-    // Em ruído 2D isotrópico (câmera), W * Var(row_mean) / Var(total) ~ 1.0.
-    // Em scanners lineares 1D, essa razão sobe acentuadamente (> 3.2).
     double ratio_rows = (static_cast<double>(residual.cols) * s_r[0] * s_r[0]) / total_var;
     double ratio_cols = (static_cast<double>(residual.rows) * s_c[0] * s_c[0]) / total_var;
     result.scanner_1d_anisotropy = std::max(ratio_rows, ratio_cols);
 
-    // 3. Curva multiplicativa (variância do ruído por faixa de brilho)
     std::array<double, 4> bin_sq{};
     std::array<long, 4> bin_cnt{};
     for (int r = 2; r < gray_64f.rows - 2; ++r) {
@@ -402,11 +402,33 @@ void SourceClassifier::analyzePhysicalNoiseSignatures(const cv::Mat& bgr_image,
 }
 
 void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared,
+                                                         const MetadataAuditResult* metadata,
                                                          SourceClassificationResult& result) {
-    // Log-verossimilhanças heurísticas calibradas para as 3 classes físicas
     double logit_camera  = 0.0;
     double logit_scanner = 0.0;
     double logit_print   = 0.0;
+
+    bool has_screen_dpi = false;
+    bool is_jpeg_file   = false;
+    if (metadata != nullptr) {
+        is_jpeg_file = metadata->is_valid_jpeg;
+        for (const auto& f : metadata->findings) {
+            if (f.find("captura de tela") != std::string::npos ||
+                f.find("96 DPI") != std::string::npos ||
+                f.find("72 DPI") != std::string::npos ||
+                f.find("120 DPI") != std::string::npos ||
+                f.find("144 DPI") != std::string::npos) {
+                has_screen_dpi = true;
+                break;
+            }
+        }
+    }
+
+    // Um pico Bayer residual é genuíno se tiver SNR > 1.25 E proeminência real acima do fundo
+    // (ou se vier de um bitstream JPEG original de câmera sem DPI de monitor)
+    const bool genuine_residual_cfa = (result.cfa.combined_cfa_score > 1.25 &&
+                                       !has_screen_dpi &&
+                                       (result.cfa.peak_prominence > 1.16 || is_jpeg_file));
 
     // Evidência 1: Periodicidade CFA (assinatura exclusiva de câmeras com filtro Bayer)
     if (result.cfa.cfa_grid_detected) {
@@ -417,16 +439,38 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
             "Periodicidade de demosaicing CFA detectada via EM (SNR espectral = " +
             std::to_string(result.cfa.combined_cfa_score) + "): confirma interpolação de filtro Bayer."
         );
+    } else if (genuine_residual_cfa) {
+        logit_camera  += 0.8;
+        logit_scanner -= 0.6;
+        logit_print   -= 1.2;
+        result.findings.push_back(
+            "Periodicidade CFA residual detectada (SNR = " +
+            std::to_string(result.cfa.combined_cfa_score) +
+            "): grade Bayer parcialmente atenuada por compressão JPEG."
+        );
     } else {
         logit_camera -= 1.0;
+        logit_print  += 0.7;
         result.findings.push_back(
-            "Ausência de grade periódica CFA (SNR = " +
-            std::to_string(result.cfa.combined_cfa_score) +
-            "): indica captura sem filtro Bayer (scanner/print) ou destruição por alta compressão/edição."
+            "Ausência de picos periódicos CFA nos cantos/eixos (SNR = " +
+            std::to_string(result.cfa.combined_cfa_score) + ", proeminência = " +
+            std::to_string(result.cfa.peak_prominence) +
+            "): indica captura sem filtro Bayer direto (Print/Scanner) ou destruição por reamostragem."
         );
     }
 
-    // Evidência 2: Piso de ruído em regiões planas (Print digital vs. Sensor físico)
+    // Evidência 2: Densidade óptica de monitor (96/72/144 DPI) + reamostragem de tela
+    if (has_screen_dpi && !result.cfa.cfa_grid_detected) {
+        logit_print   += 3.8;
+        logit_camera  -= 1.8;
+        logit_scanner -= 1.8;
+        result.findings.push_back(
+            "Densidade óptica típica de monitor/tela detectada em conjunto com ausência de grade Bayer: "
+            "assinatura consistente com captura de tela (Print)."
+        );
+    }
+
+    // Evidência 3: Piso de ruído em regiões planas (Print UI vs. Print de foto vs. Sensor óptico)
     if (result.flat_region_noise_std < 0.18) {
         logit_print   += 3.4;
         logit_camera  -= 1.8;
@@ -435,24 +479,42 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
             "Piso de ruído próximo a zero em áreas uniformes (std = " +
             std::to_string(result.flat_region_noise_std) + "): assinatura de renderização digital (Print/Sintético)."
         );
-    } else {
-        logit_print   -= 2.2;
-        logit_camera  += 0.8 + result.multiplicative_noise_slope;
-        logit_scanner += 0.8;
-    }
-
-    // Evidência 3: Anisotropia de varredura linear 1D (Scanner)
-    if (!result.cfa.cfa_grid_detected && result.flat_region_noise_std >= 0.18 &&
-        result.scanner_1d_anisotropy > 3.2) {
-        logit_scanner += 3.0;
-        logit_camera  -= 1.2;
+    } else if (!genuine_residual_cfa && !result.cfa.cfa_grid_detected && !is_jpeg_file &&
+               result.flat_region_noise_std > 1.05 && result.scanner_1d_anisotropy < 2.2) {
+        // Print de tela de uma fotografia conserva granulação reamostrada, mas sem grade CFA
+        logit_print   += 2.2;
+        logit_camera  -= 0.8;
+        logit_scanner -= 1.0;
         result.findings.push_back(
-            "Ruído unidimensional anisotrópico detectado (razão 1D = " +
-            std::to_string(result.scanner_1d_anisotropy) + "): compatível com sensor de varredura linear (Scanner)."
+            "Ruído espacial reamostrado sem periodicidade Bayer (std = " +
+            std::to_string(result.flat_region_noise_std) +
+            "): compatível com fotografia re-exibida e capturada em tela (Print)."
         );
+    } else {
+        if (!has_screen_dpi) {
+            logit_print   -= 2.2;
+            logit_camera  += 0.8 + result.multiplicative_noise_slope;
+            logit_scanner += 0.8;
+        }
     }
 
-    // Softmax para obter probabilidades normalizadas
+    // Evidência 4: Anisotropia de varredura linear 1D (Scanner) vs. Isotropia 2D (Câmera)
+    if (result.flat_region_noise_std >= 0.18) {
+        if (!result.cfa.cfa_grid_detected && result.scanner_1d_anisotropy > 3.2) {
+            logit_scanner += 3.0;
+            logit_camera  -= 1.5;
+            result.findings.push_back(
+                "Ruído unidimensional anisotrópico detectado (razão 1D = " +
+                std::to_string(result.scanner_1d_anisotropy) + "): compatível com sensor de varredura linear (Scanner)."
+            );
+        } else if (result.scanner_1d_anisotropy < 1.8) {
+            logit_scanner -= 2.2;
+            if (!has_screen_dpi) {
+                logit_camera += 1.4;
+            }
+        }
+    }
+
     double max_l = std::max({logit_camera, logit_scanner, logit_print});
     double exp_c = std::exp(logit_camera - max_l);
     double exp_s = std::exp(logit_scanner - max_l);
@@ -463,7 +525,6 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
     result.prob_scanner = exp_s / sum_e;
     result.prob_print   = exp_p / sum_e;
 
-    // Determina a classe mais provável (Modo Cego)
     if (result.prob_camera >= result.prob_scanner && result.prob_camera >= result.prob_print) {
         result.inferred_source = DeclaredSource::CAMERA;
     } else if (result.prob_scanner >= result.prob_camera && result.prob_scanner >= result.prob_print) {
@@ -472,9 +533,7 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
         result.inferred_source = DeclaredSource::PRINT;
     }
 
-    // Cálculo do integrity_score dependendo do modo de operação (Declarado vs. Cego)
     if (declared == DeclaredSource::UNKNOWN) {
-        // MODO CEGO: pontua pela nitidez da identificação física encontrada
         double top_prob = std::max({result.prob_camera, result.prob_scanner, result.prob_print});
         result.integrity_score = std::clamp(0.45 + 0.50 * top_prob, 0.0, 1.0);
         result.confidence_weight = 0.80;
@@ -483,7 +542,6 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
             " (" + std::to_string(static_cast<int>(top_prob * 100.0)) + "%)."
         );
     } else {
-        // MODO DECLARADO: avalia a probabilidade atribuída especificamente à fonte alegada
         double claimed_prob = 0.0;
         if (declared == DeclaredSource::CAMERA)  claimed_prob = result.prob_camera;
         if (declared == DeclaredSource::SCANNER) claimed_prob = result.prob_scanner;

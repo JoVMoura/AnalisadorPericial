@@ -664,11 +664,13 @@ int main(int argc, char* argv[]) {
     std::cout << "[2/6] Analisando coeficientes DCT do bitstream JPEG...\n";
     bundle.dct = DctForensics::analyze(image_path);
 
-    std::cout << "[3/6] Executando ELA e correlacao cromatica YCbCr...\n";
-    bundle.spatial = SpatialForensics::analyze(bgr_image, 90);
+    std::cout << "[3/6] Classificando origem fisica (Algoritmo EM CFA / Ruido 1D / Print)...\n";
+    bundle.source = SourceClassifier::analyze(bgr_image, declared_source, &bundle.metadata);
 
-    std::cout << "[4/6] Classificando origem fisica (Algoritmo EM CFA / Ruido 1D / Print)...\n";
-    bundle.source = SourceClassifier::analyze(bgr_image, declared_source);
+    const bool is_print_context = (declared_source == DeclaredSource::PRINT || bundle.source.inferred_source == DeclaredSource::PRINT);
+
+    std::cout << "[4/6] Executando ELA e correlacao cromatica YCbCr...\n";
+    bundle.spatial = SpatialForensics::analyze(bgr_image, 90, is_print_context);
 
     std::cout << "[5/6] Extraindo residuo Wavelet de Mihcak e espectro FFT 2D...\n";
     cv::Mat prnu_residual = PrnuExtractor::extractResidual(bgr_image);

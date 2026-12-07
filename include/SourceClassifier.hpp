@@ -1,6 +1,7 @@
 #ifndef SOURCE_CLASSIFIER_HPP
 #define SOURCE_CLASSIFIER_HPP
 
+#include "MetadataAuditor.hpp"
 #include <opencv2/opencv.hpp>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@ struct CfaEmMetrics {
     double green_diagonal_peak_snr = 0.0; // Pico em (0.5, 0.5) ciclos/pixel (grade quincunx G)
     double rb_axial_peak_snr = 0.0;       // Picos em (0, 0.5) e (0.5, 0) ciclos/pixel (grade R/B)
     double combined_cfa_score = 0.0;      // Força consolidada da periodicidade Bayer
+    double peak_prominence = 0.0;         // Contraste local do pico Nyquist contra anel vizinho
     bool cfa_grid_detected = false;
 
     cv::Mat probability_map_green;        // Mapa posterior w(x,y) CV_64F no intervalo [0, 1]
@@ -26,9 +28,9 @@ struct SourceClassificationResult {
     CfaEmMetrics cfa;
 
     // Métricas físicas complementares (Scanner vs. Print vs. Câmera)
-    double flat_region_noise_std = 0.0;   // Ruído residual em regiões sem bordas (print ~ 0)
+    double flat_region_noise_std = 0.0;      // Ruído residual em regiões sem bordas (print UI ~ 0)
     double multiplicative_noise_slope = 0.0; // Crescimento da variância com luminância (câmera > 0)
-    double scanner_1d_anisotropy = 0.0;   // Razão de correlação 1D linha/coluna (scanner > 3.2)
+    double scanner_1d_anisotropy = 0.0;      // Razão de correlação 1D linha/coluna (scanner > 3.2)
 
     // Distribuição de probabilidade entre as três classes
     double prob_camera = 0.0;
@@ -37,7 +39,7 @@ struct SourceClassificationResult {
     DeclaredSource inferred_source = DeclaredSource::UNKNOWN;
 
     // Saída para o FusionEngine
-    double integrity_score = 0.5;         // Consistência com a fonte (declarada ou inferida)
+    double integrity_score = 0.5;            // Consistência com a fonte (declarada ou inferida)
     double confidence_weight = 0.90;
     std::vector<std::string> findings;
 };
@@ -47,6 +49,7 @@ public:
     // Analisa a origem física da imagem. Se declared == UNKNOWN, opera em modo cego.
     static SourceClassificationResult analyze(const cv::Mat& bgr_image,
                                             DeclaredSource declared = DeclaredSource::UNKNOWN,
+                                            const MetadataAuditResult* metadata = nullptr,
                                             int em_iterations = 12);
 
     // Executa o algoritmo EM de Popescu & Farid em um único canal (CV_64F, escala 0..255)
@@ -59,11 +62,13 @@ private:
     static double measureSpectrumBayerPeaks(const cv::Mat& prob_map,
                                             bool check_diagonal,
                                             bool check_axial,
+                                            double* out_prominence = nullptr,
                                             cv::Mat* out_log_spectrum = nullptr);
 
     static void analyzePhysicalNoiseSignatures(const cv::Mat& bgr_image,
                                                SourceClassificationResult& result);
     static void computeClassProbabilitiesAndScore(DeclaredSource declared,
+                                                  const MetadataAuditResult* metadata,
                                                   SourceClassificationResult& result);
 };
 

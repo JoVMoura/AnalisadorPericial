@@ -23,6 +23,7 @@ struct DctForensicResult {
     double comb_periodicity_score = 0.0; // Razão pico/fundo no espectro do histograma AC
     int estimated_primary_period = 1;    // Período dominante p detectado (p > 1 sugere dupla compressão)
     double benford_divergence = 0.0;     // Divergência do primeiro dígito AC em relação à compressão única
+    double luma_mean_quant_step = 0.0;   // Passo médio da tabela DQT de luminância (identifica Q >= 95%)
     bool double_compression_detected = false;
 
     // Métricas de manipulação local
@@ -42,9 +43,7 @@ public:
     static DctForensicResult analyze(const std::string& filepath);
 
 private:
-    static bool extractQuantizedDct(const std::string& filepath, QuantizedDctGrid& grid,
-                                    std::vector<std::string>& findings);
-
+    static bool extractQuantizedDct(const std::string& filepath, QuantizedDctGrid& grid, std::vector<std::string>& findings);
     static void analyzeGlobalHistograms(const QuantizedDctGrid& grid, DctForensicResult& result);
     static double computeBenfordDivergence(const QuantizedDctGrid& grid);
     static void localizeTamperedRegions(const QuantizedDctGrid& grid, DctForensicResult& result);

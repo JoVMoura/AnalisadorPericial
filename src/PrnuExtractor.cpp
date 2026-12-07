@@ -65,6 +65,134 @@ void idwt1D(const double* low, const double* high, int N, double* dst) {
     }
 }
 
+struct LocalPrnuCheck {
+    bool local_tampering_detected = false;
+    int absent_blocks = 0;
+    int evaluated_blocks = 0;
+    double absent_ratio = 0.0;
+};
+
+// Avalia consistência local apenas em blocos lisos de meio-tom (onde o PRNU é fisicamente estável),
+// descartando folhagens de alta textura, sombras profundas e reflexos saturados
+LocalPrnuCheck checkLocalPrnuConsistency(const cv::Mat& W_aligned, const cv::Mat& K_aligned) {
+    LocalPrnuCheck out;
+    const int H = W_aligned.rows;
+    const int W = W_aligned.cols;
+    const int blk = 96;
+
+    const int bh = H / blk;
+    const int bw = W / blk;
+    if (bh < 4 || bw < 4) return out;
+
+    struct BlockInfo {
+        double std_w = 0.0;
+        double std_k = 0.0;
+        double lpce = 0.0;
+        bool valid_geom = false;
+    };
+
+    std::vector<BlockInfo> grid(static_cast<size_t>(bh) * bw);
+    std::vector<double> all_std_w;
+    all_std_w.reserve(grid.size());
+    const double n_pix = static_cast<double>(blk) * blk;
+
+    for (int r = 0; r < bh; ++r) {
+        for (int c = 0; c < bw; ++c) {
+            cv::Rect roi(c * blk, r * blk, blk, blk);
+            cv::Mat wb = W_aligned(roi);
+            cv::Mat kb = K_aligned(roi);
+
+            cv::Scalar mw, sw, mk, sk;
+            cv::meanStdDev(wb, mw, sw);
+            cv::meanStdDev(kb, mk, sk);
+
+            BlockInfo info;
+            info.std_w = sw[0];
+            info.std_k = sk[0];
+
+            if (sw[0] >= 0.06 && sk[0] >= 1e-5) {
+                cv::Mat wc = wb - mw[0];
+                cv::Mat kc = kb - mk[0];
+                cv::Mat prod;
+                cv::multiply(wc, kc, prod);
+                double cov = cv::mean(prod)[0];
+                double rho = std::clamp(cov / (sw[0] * sk[0]), -1.0, 1.0);
+                double sign = (rho >= 0.0) ? 1.0 : -1.0;
+                info.lpce = sign * rho * rho * n_pix;
+                info.valid_geom = true;
+                all_std_w.push_back(sw[0]);
+            }
+
+            grid[static_cast<size_t>(r) * bw + c] = info;
+        }
+    }
+
+    if (all_std_w.size() < 24) return out;
+
+    std::nth_element(all_std_w.begin(),
+                     all_std_w.begin() + all_std_w.size() / 2,
+                     all_std_w.end());
+    double med_std_w = all_std_w[all_std_w.size() / 2];
+
+    // Filtra apenas regiões homogêneas/suaves (std_w <= 1.15 * mediana), pois folhagens e bordas
+    // possuem interferência de cena muito superior à amplitude do PRNU
+    cv::Mat smooth_mask = cv::Mat::zeros(bh, bw, CV_8U);
+    cv::Mat dropout_mask = cv::Mat::zeros(bh, bw, CV_8U);
+    std::vector<double> smooth_pces;
+
+    for (int r = 0; r < bh; ++r) {
+        for (int c = 0; c < bw; ++c) {
+            const auto& info = grid[static_cast<size_t>(r) * bw + c];
+            if (!info.valid_geom) continue;
+            if (info.std_w <= 1.15 * med_std_w) {
+                smooth_mask.at<uchar>(r, c) = 255;
+                smooth_pces.push_back(info.lpce);
+            }
+        }
+    }
+
+    if (smooth_pces.size() < 20) return out;
+
+    std::nth_element(smooth_pces.begin(),
+                     smooth_pces.begin() + smooth_pces.size() / 2,
+                     smooth_pces.end());
+    double med_smooth_pce = smooth_pces[smooth_pces.size() / 2];
+
+    // Exige assinatura PRNU forte nas áreas suaves de fundo
+    if (med_smooth_pce < 6.0) return out;
+
+    int total_absent = 0;
+    for (int r = 0; r < bh; ++r) {
+        for (int c = 0; c < bw; ++c) {
+            if (smooth_mask.at<uchar>(r, c) == 0) continue;
+            if (grid[static_cast<size_t>(r) * bw + c].lpce < 0.15) {
+                dropout_mask.at<uchar>(r, c) = 255;
+                total_absent++;
+            }
+        }
+    }
+
+    // Exige um aglomerado compacto (fill ratio >= 0.45) de pelo menos 5 blocos contíguos
+    cv::Mat labels, stats, centroids;
+    int num_labels = cv::connectedComponentsWithStats(dropout_mask, labels, stats, centroids, 8, CV_32S);
+    int max_compact_cluster = 0;
+    for (int i = 1; i < num_labels; ++i) {
+        int area = stats.at<int>(i, cv::CC_STAT_AREA);
+        int bw_box = stats.at<int>(i, cv::CC_STAT_WIDTH);
+        int bh_box = stats.at<int>(i, cv::CC_STAT_HEIGHT);
+        double fill_ratio = static_cast<double>(area) / std::max(1, bw_box * bh_box);
+        if (fill_ratio >= 0.45 && area > max_compact_cluster) {
+            max_compact_cluster = area;
+        }
+    }
+
+    out.evaluated_blocks = static_cast<int>(smooth_pces.size());
+    out.absent_blocks = max_compact_cluster;
+    out.absent_ratio = static_cast<double>(total_absent) / std::max(1, out.evaluated_blocks);
+    out.local_tampering_detected = (max_compact_cluster >= 5 && out.absent_ratio < 0.50);
+    return out;
+}
+
 } // namespace
 
 // ============================================================================
@@ -207,22 +335,18 @@ cv::Point PrnuExtractor::findCropOffsetViaFFT(const cv::Mat& W_patch,
 
     CV_Assert(h <= H && w <= W);
 
-    // Centraliza W_patch em média zero antes de aplicar zero-padding para (H, W)
     cv::Mat patch_centered = W_patch - cv::mean(W_patch)[0];
     cv::Mat padded_X = cv::Mat::zeros(H, W, CV_64F);
     patch_centered.copyTo(padded_X(cv::Rect(0, 0, w, h)));
 
     cv::Mat Y_centered = K_full - cv::mean(K_full)[0];
 
-    // Correlação cruzada linear via DFT: IDFT(DFT(Y) * conj(DFT(padded_X)))
-    // O pico em (x0, y0) dentro de [0..W-w, 0..H-h] fornece diretamente o offset do recorte
     cv::Mat FX, FY, FProd, corr;
     cv::dft(padded_X, FX, cv::DFT_COMPLEX_OUTPUT);
     cv::dft(Y_centered, FY, cv::DFT_COMPLEX_OUTPUT);
-    cv::mulSpectrums(FY, FX, FProd, 0, true); // conjuga FX
+    cv::mulSpectrums(FY, FX, FProd, 0, true);
     cv::idft(FProd, corr, cv::DFT_SCALE | cv::DFT_REAL_OUTPUT);
 
-    // Restringe a busca apenas aos deslocamentos onde o recorte cabe integralmente em K_full
     cv::Rect valid_shifts(0, 0, W - w + 1, H - h + 1);
     cv::Mat valid_corr = corr(valid_shifts);
 
@@ -242,7 +366,6 @@ PceResult PrnuExtractor::matchAlignedOrCropped(const cv::Mat& W_suspect_raw,
     PceResult best_result;
     best_result.pce_value = -1e9;
 
-    // Testa as 4 orientações ortogonais possíveis (0°, 180°, 90°, 270°)
     const int angles[4] = {0, 180, 90, 270};
     bool any_valid_geometry = false;
 
@@ -251,22 +374,17 @@ PceResult PrnuExtractor::matchAlignedOrCropped(const cv::Mat& W_suspect_raw,
         const int h = W_rot.rows;
         const int w = W_rot.cols;
 
-        // Ignora orientações cujas dimensões ultrapassem o sensor cadastrado
         if (h > H || w > W) continue;
         any_valid_geometry = true;
 
         PceResult candidate;
         if (h == H && w == W) {
-            // Caso 1: Resolução idêntica à do sensor cadastrado
             candidate = computePCE(W_rot, K_target);
             candidate.was_cropped = false;
         } else {
-            // Caso 2: Imagem suspeita é um recorte (crop) menor que o sensor
-            // Etapa 1: Localiza o deslocamento (x0, y0) do recorte via FFT 2D
             double fft_peak = 0.0;
             cv::Point offset = findCropOffsetViaFFT(W_rot, K_target, fft_peak);
 
-            // Etapa 2: Extrai a submatriz exata de K_target e calcula o PCE sem viés de padding
             cv::Mat K_sub = K_target(cv::Rect(offset.x, offset.y, w, h));
             candidate = computePCE(W_rot, K_sub);
             candidate.peak_shift = offset;
@@ -279,7 +397,6 @@ PceResult PrnuExtractor::matchAlignedOrCropped(const cv::Mat& W_suspect_raw,
             best_result = candidate;
         }
 
-        // Encerra antecipadamente se já encontrou correspondência inequívoca na orientação nativa
         if (best_result.same_sensor_match && angle == 0) {
             break;
         }
@@ -298,16 +415,36 @@ PceResult PrnuExtractor::matchAlignedOrCropped(const cv::Mat& W_suspect_raw,
     }
 
     if (best_result.same_sensor_match) {
-        best_result.diagnostic =
-            "Correspondência de sensor confirmada (PCE = " + std::to_string(best_result.pce_value) +
-            (best_result.was_cropped
-                 ? ", recorte localizado em x=" + std::to_string(best_result.peak_shift.x) +
-                   ", y=" + std::to_string(best_result.peak_shift.y)
-                 : ", quadro completo") +
-            (best_result.detected_rotation_deg != 0
-                 ? ", rotação=" + std::to_string(best_result.detected_rotation_deg) + "°"
-                 : "") +
-            ").";
+        // O sensor foi confirmado globalmente (PCE > 60): mantém same_sensor_match = true
+        // para não disparar falso veto global de câmera, mas verifica apagamentos locais em áreas lisas
+        cv::Mat W_best = rotateMat90Multiple(W_suspect_raw, best_result.detected_rotation_deg);
+        cv::Mat K_best = best_result.was_cropped
+                             ? K_target(cv::Rect(best_result.peak_shift.x, best_result.peak_shift.y,
+                                                 W_best.cols, W_best.rows))
+                             : K_target;
+
+        LocalPrnuCheck local_chk = checkLocalPrnuConsistency(W_best, K_best);
+        if (local_chk.local_tampering_detected) {
+            double global_pce = best_result.pce_value;
+            double pct = local_chk.absent_ratio * 100.0;
+            best_result.pce_value = std::max(65.0, global_pce * 0.25);
+            best_result.diagnostic =
+                "Sensor confirmado (PCE global = " + std::to_string(global_pce) +
+                "), porém com perda localizada da assinatura PRNU em aglomerado compacto de " +
+                std::to_string(local_chk.absent_blocks) + " blocos suaves (" +
+                std::to_string(pct).substr(0, 4) + "%): possível inserção local (splicing).";
+        } else {
+            best_result.diagnostic =
+                "Correspondência de sensor confirmada (PCE = " + std::to_string(best_result.pce_value) +
+                (best_result.was_cropped
+                     ? ", recorte localizado em x=" + std::to_string(best_result.peak_shift.x) +
+                       ", y=" + std::to_string(best_result.peak_shift.y)
+                     : ", quadro completo") +
+                (best_result.detected_rotation_deg != 0
+                     ? ", rotação=" + std::to_string(best_result.detected_rotation_deg) + "°"
+                     : "") +
+                ").";
+        }
     } else {
         best_result.diagnostic =
             "Assinatura PRNU divergente ou degradada (PCE máximo = " +
@@ -344,7 +481,6 @@ PceResult PrnuExtractor::compareTwoImages(const cv::Mat& suspect_bgr,
     cv::cvtColor(reference_bgr, gray_ref, cv::COLOR_BGR2GRAY);
     gray_ref.convertTo(I_ref, CV_64F, 1.0 / 255.0);
 
-    // Garante que reference_bgr seja a matriz maior caso apenas suspect_bgr seja um recorte
     if (suspect_bgr.rows <= reference_bgr.rows && suspect_bgr.cols <= reference_bgr.cols) {
         return matchAlignedOrCropped(W_suspect, I_ref.mul(W_ref));
     }
