@@ -31,6 +31,7 @@ struct YcbcrNoiseResult {
 struct SpatialForensicReport {
     ElaAnalysisResult ela;
     YcbcrNoiseResult ycbcr;
+    bool spatially_colocalized = false;
 
     double integrity_score = 0.5;
     double confidence_weight = 0.85;

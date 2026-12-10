@@ -64,24 +64,28 @@ double FusionEngine::computeSourceScore(const ForensicEvidenceBundle& bundle,
     return std::clamp(0.50 + 0.45 * certainty * max_p, 0.50, 0.95);
 }
 
-double FusionEngine::computeAiSpectralScore(double fft_peak_zscore, std::vector<std::string>& notes) {
-    if (fft_peak_zscore <= 4.5) {
+double FusionEngine::computeAiSpectralScore(double fft_peak_zscore,
+                                            int image_width,
+                                            int image_height,
+                                            std::vector<std::string>& notes) {
+    double total_pixels = std::max(
+        1024.0,
+        static_cast<double>(image_width) * static_cast<double>(image_height)
+    );
+    double adaptive_z_thresh = std::sqrt(2.0 * std::log(total_pixels / 2.0)) + 0.55;
+
+    if (fft_peak_zscore <= adaptive_z_thresh) {
         return 1.0;
     }
-    if (fft_peak_zscore >= 8.5) {
-        notes.push_back(
-            "Picos espectrais periódicos severos no domínio FFT 2D (Z-Score = " +
-            std::to_string(fft_peak_zscore) + "): forte assinatura de upsampling de IA generativa."
-        );
-        return 0.05;
-    }
 
-    double t = (fft_peak_zscore - 4.5) / 4.0;
+    double score = std::clamp(1.0 - (fft_peak_zscore - adaptive_z_thresh) / 6.0, 0.05, 1.0);
     notes.push_back(
-        "Anomalia espectral moderada no domínio FFT 2D (Z-Score = " +
-        std::to_string(fft_peak_zscore) + ")."
+        "Anomalia espectral no domínio FFT 2D (Z-Score = " +
+        std::to_string(fft_peak_zscore) +
+        " > limiar adaptativo " + std::to_string(adaptive_z_thresh) +
+        "): possível assinatura periódica de upsampling/síntese."
     );
-    return std::clamp(1.0 - 0.95 * t, 0.05, 1.0);
+    return score;
 }
 
 double FusionEngine::computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
@@ -133,13 +137,7 @@ double FusionEngine::computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
     }
 
     // 6. Adulteração espacial localizada (Splicing / Inpainting de objeto inserido)
-    bool spatial_converged = false;
-    for (const auto& f : bundle.spatial.findings) {
-        if (f.find("CONVERGÊNCIA ESPACIAL") != std::string::npos) {
-            spatial_converged = true;
-            break;
-        }
-    }
+    const bool spatial_converged = bundle.spatial.spatially_colocalized;
 
     const bool ela_local = bundle.spatial.ela.local_manipulation_detected;
     const bool dct_local = (bundle.dct.success && bundle.dct.local_tampering_ratio > 0.015);
@@ -168,7 +166,7 @@ double FusionEngine::computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
 
     // 7. Apagamento localizado da assinatura PRNU dentro de uma foto da câmera calibrada
     if (bundle.has_prnu_reference && bundle.prnu_pce.same_sensor_match &&
-        bundle.prnu_pce.diagnostic.find("perda localizada") != std::string::npos) {
+        bundle.prnu_pce.local_tampering_detected) {
         veto *= 0.45;
         veto_notes.push_back(
             "PENALIDADE DE PRNU LOCAL: Supressão localizada do ruído do sensor em sub-região da imagem."
@@ -250,21 +248,10 @@ FinalForensicVerdict FusionEngine::evaluate(const ForensicEvidenceBundle& bundle
                    1.00,
                    true);
 
-    double total_pixels = std::max(
-        1024.0,
-        static_cast<double>(bundle.metadata.image_width) * bundle.metadata.image_height
-    );
-    double adaptive_z_thresh = std::sqrt(2.0 * std::log(total_pixels / 2.0)) + 0.55;
-
-    double fft_score = 1.0;
-    if (bundle.fft_peak_zscore > adaptive_z_thresh) {
-        fft_score = std::clamp(1.0 - (bundle.fft_peak_zscore - adaptive_z_thresh) / 6.0, 0.05, 1.0);
-        verdict.consolidated_findings.push_back(
-            "Anomalia espectral no domínio FFT 2D (Z-Score = " +
-            std::to_string(bundle.fft_peak_zscore) +
-            " > limiar adaptativo " + std::to_string(adaptive_z_thresh) + ")."
-        );
-    }
+    double fft_score = computeAiSpectralScore(bundle.fft_peak_zscore,
+                                              bundle.metadata.image_width,
+                                              bundle.metadata.image_height,
+                                              verdict.consolidated_findings);
     registerModule("Análise Espectral FFT 2D (Artefatos de IA)",
                    fft_score,
                    0.85,

@@ -36,9 +36,23 @@ int leadingDigit(int val) {
     return v;
 }
 
+cv::Mat applyExifOrientation(const cv::Mat& src, int orientation) {
+    cv::Mat dst;
+    switch (orientation) {
+        case 2: cv::flip(src, dst, 1); return dst;
+        case 3: cv::rotate(src, dst, cv::ROTATE_180); return dst;
+        case 4: cv::flip(src, dst, 0); return dst;
+        case 5: cv::transpose(src, dst); return dst;
+        case 6: cv::rotate(src, dst, cv::ROTATE_90_CLOCKWISE); return dst;
+        case 7: cv::transpose(src, dst); cv::flip(dst, dst, -1); return dst;
+        case 8: cv::rotate(src, dst, cv::ROTATE_90_COUNTERCLOCKWISE); return dst;
+        default: return src;
+    }
+}
+
 } // namespace
 
-DctForensicResult DctForensics::analyze(const std::string& filepath) {
+DctForensicResult DctForensics::analyze(const std::string& filepath, int exif_orientation) {
     DctForensicResult result;
     QuantizedDctGrid grid;
 
@@ -62,13 +76,16 @@ DctForensicResult DctForensics::analyze(const std::string& filepath) {
     result.luma_mean_quant_step = q_sum / 64.0;
 
     // 3. Detecta periodicidade ("efeito pente") nos histogramas globais de coeficientes AC
-    analyzeGlobalHistograms(grid, result);
+    std::array<int, 7> ac_periods{};
+    std::array<double, 7> ac_snrs{};
+    ac_periods.fill(1);
+    analyzeGlobalHistograms(grid, result, ac_periods, ac_snrs);
 
     // 4. Mede divergência da Lei de Benford no primeiro dígito significativo dos coeficientes AC
     result.benford_divergence = computeBenfordDivergence(grid);
 
     // 5. Localiza regiões adulteradas (splicing / inpainting) bloco a bloco (8x8)
-    localizeTamperedRegions(grid, result);
+    localizeTamperedRegions(grid, result, ac_periods, ac_snrs, exif_orientation);
 
     // 6. Consolida métricas e calcula o score de integridade do módulo
     computeFinalScore(result);
@@ -162,14 +179,20 @@ bool DctForensics::extractQuantizedDct(const std::string& filepath,
     return true;
 }
 
-void DctForensics::analyzeGlobalHistograms(const QuantizedDctGrid& grid, DctForensicResult& result) {
+void DctForensics::analyzeGlobalHistograms(const QuantizedDctGrid& grid,
+                                           DctForensicResult& result,
+                                           std::array<int, 7>& out_ac_periods,
+                                           std::array<double, 7>& out_ac_snrs) {
     constexpr int HIST_RADIUS = 64;
     constexpr int HIST_SIZE = 2 * HIST_RADIUS + 1; // [-64 .. +64]
 
     double best_snr = 0.0;
     int best_period = 1;
 
-    for (int ac_idx : LOW_FREQ_AC_INDICES) {
+    for (size_t idx_pos = 0; idx_pos < LOW_FREQ_AC_INDICES.size(); ++idx_pos) {
+        const int ac_idx = LOW_FREQ_AC_INDICES[idx_pos];
+        double local_best_snr = 0.0;
+        int local_best_period = 1;
         std::vector<double> hist(HIST_SIZE, 0.0);
         double total_nonzero = 0.0;
 
@@ -223,12 +246,18 @@ void DctForensics::analyzeGlobalHistograms(const QuantizedDctGrid& grid, DctFore
             if (k >= 4 && k < half_n) {
                 double peak = mag.at<double>(0, k);
                 double snr = peak / (mean_mag + 1e-9);
+                if (snr > local_best_snr) {
+                    local_best_snr = snr;
+                    local_best_period = p;
+                }
                 if (snr > best_snr) {
                     best_snr = snr;
                     best_period = p;
                 }
             }
         }
+        out_ac_snrs[idx_pos] = local_best_snr;
+        out_ac_periods[idx_pos] = local_best_period;
     }
 
     result.comb_periodicity_score = best_snr;
@@ -271,58 +300,80 @@ double DctForensics::computeBenfordDivergence(const QuantizedDctGrid& grid) {
     return std::sqrt(chi_sq / 9.0);
 }
 
-void DctForensics::localizeTamperedRegions(const QuantizedDctGrid& grid, DctForensicResult& result) {
+void DctForensics::localizeTamperedRegions(const QuantizedDctGrid& grid,
+                                           DctForensicResult& result,
+                                           const std::array<int, 7>& ac_periods,
+                                           const std::array<double, 7>& ac_snrs,
+                                           int exif_orientation) {
     const int bh = grid.blocks_h;
     const int bw = grid.blocks_w;
     cv::Mat prob_map = cv::Mat::zeros(bh, bw, CV_64F);
 
     if (result.double_compression_detected && result.estimated_primary_period >= 2) {
-        // Modo A (Lin et al., 2009): Mapa Bayesiano (BPPM) explorando os bins periódicos
-        const int p = result.estimated_primary_period;
-        const int ac_idx = LOW_FREQ_AC_INDICES[0];
+        // Modo A (Lin et al., 2009): Mapa Bayesiano (BPPM) com histograma modular independente por posição AC
+        struct AcPeriodModel {
+            int ac_idx = 0;
+            int period = 1;
+            std::vector<double> mod_hist;
+            double max_bin = 1.0;
+        };
+        std::vector<AcPeriodModel> models;
 
-        std::vector<double> mod_hist(p, 1.0);
-        for (const auto& blk : grid.luma_blocks) {
-            int val = blk[ac_idx];
-            if (val != 0) {
-                int bin = ((val % p) + p) % p;
-                mod_hist[bin] += 1.0;
+        for (size_t i = 0; i < LOW_FREQ_AC_INDICES.size(); ++i) {
+            if (ac_periods[i] < 2 || ac_snrs[i] < 3.0) continue;
+            AcPeriodModel m;
+            m.ac_idx = LOW_FREQ_AC_INDICES[i];
+            m.period = ac_periods[i];
+            m.mod_hist.assign(static_cast<size_t>(m.period), 1.0);
+            for (const auto& blk : grid.luma_blocks) {
+                int val = blk[m.ac_idx];
+                if (val != 0) {
+                    int bin = ((val % m.period) + m.period) % m.period;
+                    m.mod_hist[bin] += 1.0;
+                }
             }
+            m.max_bin = *std::max_element(m.mod_hist.begin(), m.mod_hist.end());
+            models.push_back(std::move(m));
         }
 
-        double max_bin = *std::max_element(mod_hist.begin(), mod_hist.end());
-        for (int r = 0; r < bh; ++r) {
-            for (int c = 0; c < bw; ++c) {
-                const auto& blk = grid.luma_blocks[static_cast<size_t>(r) * bw + c];
-                double posterior_sum = 0.0;
-                int active_coeffs = 0;
+        if (!models.empty()) {
+            for (int r = 0; r < bh; ++r) {
+                for (int c = 0; c < bw; ++c) {
+                    const auto& blk = grid.luma_blocks[static_cast<size_t>(r) * bw + c];
+                    double posterior_sum = 0.0;
+                    int active_coeffs = 0;
 
-                for (int idx : LOW_FREQ_AC_INDICES) {
-                    int val = blk[idx];
-                    if (val != 0) {
-                        int bin = ((val % p) + p) % p;
-                        double p_double = mod_hist[bin] / max_bin;
-                        double p_single = 1.0 / static_cast<double>(p);
-                        double post = p_single / (p_single + p_double + 1e-9);
-                        posterior_sum += post;
-                        active_coeffs++;
+                    for (const auto& m : models) {
+                        int val = blk[m.ac_idx];
+                        if (val != 0) {
+                            int bin = ((val % m.period) + m.period) % m.period;
+                            double p_double = m.mod_hist[bin] / m.max_bin;
+                            double p_single = 1.0 / static_cast<double>(m.period);
+                            double post = p_single / (p_single + p_double + 1e-9);
+                            posterior_sum += post;
+                            active_coeffs++;
+                        }
                     }
-                }
 
-                if (active_coeffs > 0) {
-                    prob_map.at<double>(r, c) = std::clamp(posterior_sum / active_coeffs, 0.0, 1.0);
+                    if (active_coeffs > 0) {
+                        prob_map.at<double>(r, c) = std::clamp(posterior_sum / active_coeffs, 0.0, 1.0);
+                    }
                 }
             }
         }
     } else {
-        // Modo B (Compressão única): Inconsistência local de energia AC de alta frequência (5x5 blocos)
+        // Modo B (Compressão única): Inconsistência local de energia AC de alta frequência (ordem 2D u+v >= 4)
         cv::Mat hf_energy(bh, bw, CV_64F, cv::Scalar(0.0));
         for (int r = 0; r < bh; ++r) {
             for (int c = 0; c < bw; ++c) {
                 const auto& blk = grid.luma_blocks[static_cast<size_t>(r) * bw + c];
                 double e = 0.0;
-                for (int k = 10; k < 64; ++k) {
-                    e += std::abs(static_cast<double>(blk[k]));
+                for (int u = 0; u < 8; ++u) {
+                    for (int v = 0; v < 8; ++v) {
+                        if (u + v >= 4) {
+                            e += std::abs(static_cast<double>(blk[u * 8 + v]));
+                        }
+                    }
                 }
                 hf_energy.at<double>(r, c) = std::log1p(e);
             }
@@ -369,11 +420,12 @@ void DctForensics::localizeTamperedRegions(const QuantizedDctGrid& grid, DctFore
         );
     }
 
-    // Gera mapa de calor visual na resolução original (8x por bloco)
-    cv::Mat prob_8u, upscaled;
+    // Gera mapa de calor visual na resolução original (8x por bloco) alinhado à orientação EXIF
+    cv::Mat prob_8u, upscaled, colored;
     smooth_prob.convertTo(prob_8u, CV_8U, 255.0);
     cv::resize(prob_8u, upscaled, cv::Size(bw * 8, bh * 8), 0, 0, cv::INTER_CUBIC);
-    cv::applyColorMap(upscaled, result.tampering_heatmap_bgr, cv::COLORMAP_JET);
+    cv::applyColorMap(upscaled, colored, cv::COLORMAP_JET);
+    result.tampering_heatmap_bgr = applyExifOrientation(colored, exif_orientation);
 }
 
 void DctForensics::computeFinalScore(DctForensicResult& result) {

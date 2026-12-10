@@ -69,7 +69,10 @@ private:
     static double computeSourceScore(const ForensicEvidenceBundle& bundle,
                                      double& out_base_weight,
                                      std::vector<std::string>& notes);
-    static double computeAiSpectralScore(double fft_peak_zscore, std::vector<std::string>& notes);
+    static double computeAiSpectralScore(double fft_peak_zscore,
+                                         int image_width,
+                                         int image_height,
+                                         std::vector<std::string>& notes);
     static double computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
                                         std::vector<std::string>& veto_notes);
     static ReliabilityVerdict classifyPercentage(double pct, std::string& out_label);

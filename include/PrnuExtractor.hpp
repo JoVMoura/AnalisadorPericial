@@ -21,6 +21,9 @@ struct PceResult {
     int detected_rotation_deg = 0; // Orientação detectada (0, 90, 180 ou 270 graus)
     bool was_cropped = false;      // True se a imagem suspeita for um recorte menor que K_hat
     bool same_sensor_match = false;
+    bool local_tampering_detected = false;
+    int local_absent_blocks = 0;
+    double local_absent_ratio = 0.0;
     std::string diagnostic;
 };
 
@@ -33,6 +36,11 @@ public:
     static FingerprintProfile buildCameraProfile(const std::vector<cv::Mat>& calibration_images,
                                                  const std::string& device_name = "camera_alvo",
                                                  double sigma0 = 5.0);
+
+    // Versão em streaming a partir de caminhos de arquivo (baixo uso de RAM e ignora rotação EXIF)
+    static FingerprintProfile buildCameraProfileFromPaths(const std::vector<std::string>& image_paths,
+                                                          const std::string& device_name = "camera_alvo",
+                                                          double sigma0 = 5.0);
 
     // Mantido para compatibilidade direta: retorna apenas a matriz K_hat (CV_64F)
     static cv::Mat estimateCameraFingerprint(const std::vector<cv::Mat>& calibration_images,

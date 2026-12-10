@@ -277,24 +277,33 @@ YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image, bool is_screen_capture)
     cv::compare(min_rgb, 5, unsaturated_lo, cv::CMP_GE);
     cv::bitwise_and(unsaturated_hi, unsaturated_lo, valid_rgb_mask);
 
-    cv::Mat ycrcb, ycrcb_64f;
-    cv::cvtColor(bgr_image, ycrcb, cv::COLOR_BGR2YCrCb);
-    ycrcb.convertTo(ycrcb_64f, CV_64F);
+    // Base ortogonal luminância-crominância (Ohta): L=(R+G+B)/sqrt(3), O1=(R-B)/sqrt(2), O2=(R-2G+B)/sqrt(6)
+    // A matriz BT.601 (BGR2YCrCb) não é ortogonal e induz correlação espúria ~ -0.45 entre Y e Cb
+    // em PNGs sem perdas (Scanner/Print) mesmo com ruído RGB perfeitamente independente!
+    cv::Mat b_64f, g_64f, r_64f;
+    bgr_ch[0].convertTo(b_64f, CV_64F);
+    bgr_ch[1].convertTo(g_64f, CV_64F);
+    bgr_ch[2].convertTo(r_64f, CV_64F);
 
-    std::vector<cv::Mat> ch(3);
-    cv::split(ycrcb_64f, ch);
+    constexpr double INV_SQRT3 = 0.5773502691896258;
+    constexpr double INV_SQRT2 = 0.7071067811865475;
+    constexpr double INV_SQRT6 = 0.4082482904638630;
 
-    cv::Mat res_Y  = extractSrmResidualInternal(ch[0]);
-    cv::Mat res_Cr = extractSrmResidualInternal(ch[1]);
-    cv::Mat res_Cb = extractSrmResidualInternal(ch[2]);
+    cv::Mat ch_Y  = (r_64f + g_64f + b_64f) * INV_SQRT3;
+    cv::Mat ch_Cr = (r_64f - b_64f) * INV_SQRT2;
+    cv::Mat ch_Cb = (r_64f - 2.0 * g_64f + b_64f) * INV_SQRT6;
+
+    cv::Mat res_Y  = extractSrmResidualInternal(ch_Y);
+    cv::Mat res_Cr = extractSrmResidualInternal(ch_Cr);
+    cv::Mat res_Cb = extractSrmResidualInternal(ch_Cb);
 
     // Em Print de tela, a reamostragem GPU/subpixel acopla Y e Cb/Cr nas bordas suaves;
     // exigir gradiente mais baixo (22.0) evita falsos positivos na folhagem reescalada.
     const double grad_cutoff = is_screen_capture ? 22.0 : 35.0;
 
     cv::Mat gx, gy, grad_y, smooth_mask, clean_mask;
-    cv::Sobel(ch[0], gx, CV_64F, 1, 0, 3);
-    cv::Sobel(ch[0], gy, CV_64F, 0, 1, 3);
+    cv::Sobel(ch_Y, gx, CV_64F, 1, 0, 3);
+    cv::Sobel(ch_Y, gy, CV_64F, 0, 1, 3);
     cv::magnitude(gx, gy, grad_y);
     cv::compare(grad_y, grad_cutoff, smooth_mask, cv::CMP_LT);
     cv::bitwise_and(smooth_mask, valid_rgb_mask, clean_mask);
@@ -540,6 +549,7 @@ SpatialForensicReport SpatialForensics::analyze(const cv::Mat& bgr_image,
         }
     }
 
+    report.spatially_colocalized = spatially_colocalized;
     if (spatially_colocalized) {
         score -= is_screen_capture ? 0.18 : 0.32;
         report.findings.push_back(

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <csetjmp>
 #include <cmath>
+#include <ctime>
 #include <cctype>
 #include <algorithm>
 #include <fstream>
@@ -73,12 +74,78 @@ std::string toLower(std::string s) {
     return s;
 }
 
+bool isWordChar(unsigned char c) {
+    return std::isalnum(c) != 0;
+}
+
+bool containsToken(const std::string& haystack, const std::string& needle_lower) {
+    if (needle_lower.empty()) return false;
+    size_t pos = haystack.find(needle_lower);
+    while (pos != std::string::npos) {
+        bool left_ok = (pos == 0) || !isWordChar(static_cast<unsigned char>(haystack[pos - 1]));
+        size_t end_pos = pos + needle_lower.size();
+        bool right_ok = (end_pos >= haystack.size()) || !isWordChar(static_cast<unsigned char>(haystack[end_pos]));
+        if (left_ok && right_ok) return true;
+        pos = haystack.find(needle_lower, pos + 1);
+    }
+    return false;
+}
+
 bool containsAny(const std::string& haystack, const std::vector<std::string>& needles) {
     std::string lower = toLower(haystack);
     for (const auto& n : needles) {
-        if (lower.find(n) != std::string::npos) return true;
+        if (containsToken(lower, n)) return true;
     }
     return false;
+}
+
+bool payloadIndicatesC2paAi(const std::string& raw_payload) {
+    std::string lower = toLower(raw_payload);
+    static const std::vector<std::string> C2PA_AI_MARKERS = {
+        "trainedalgorithmicmedia",
+        "compositewithtrainedalgorithmicmedia",
+        "c2pa.ai_generative",
+        "ai_generative_training",
+        "algorithmicmedia",
+        "dall-e", "firefly", "midjourney", "imagen", "bing image creator", "stable diffusion"
+    };
+    for (const auto& m : C2PA_AI_MARKERS) {
+        if (lower.find(m) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool parseExifTimestampSeconds(const std::string& ts, long long& out_sec) {
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (std::sscanf(ts.c_str(), "%d:%d:%d %d:%d:%d", &y, &mo, &d, &h, &mi, &s) != 6) {
+        return false;
+    }
+    std::tm tm_val{};
+    tm_val.tm_year = y - 1900;
+    tm_val.tm_mon = mo - 1;
+    tm_val.tm_mday = d;
+    tm_val.tm_hour = h;
+    tm_val.tm_min = mi;
+    tm_val.tm_sec = s;
+    tm_val.tm_isdst = -1;
+    std::time_t t = std::mktime(&tm_val);
+    if (t == static_cast<std::time_t>(-1)) return false;
+    out_sec = static_cast<long long>(t);
+    return true;
+}
+
+double parseExifRational(const std::string& s) {
+    size_t slash = s.find('/');
+    if (slash == std::string::npos) {
+        try { return std::stod(s); } catch (...) { return -1.0; }
+    }
+    try {
+        double num = std::stod(s.substr(0, slash));
+        double den = std::stod(s.substr(slash + 1));
+        return (std::abs(den) > 1e-9) ? (num / den) : -1.0;
+    } catch (...) {
+        return -1.0;
+    }
 }
 
 } // namespace
@@ -97,11 +164,22 @@ MetadataAuditResult MetadataAuditor::analyze(const std::string& filepath) {
     // 3. Audita metadados EXIF e XMP via Exiv2 (suporta JPEG e chunks eXIf/iTXt de PNG)
     inspectExifAndXmp(filepath, result);
 
-    // 4. Verifica assinatura criptográfica C2PA em JPEG (APP11 / JUMBF)
+    // 4. Verifica assinatura C2PA em JPEG (APP11 / JUMBF) via leitura em streaming
     if (result.is_valid_jpeg && !result.has_c2pa_manifest) {
-        result.has_c2pa_manifest = scanForC2paMarker(filepath);
+        bool c2pa_ai = false;
+        result.has_c2pa_manifest = scanForC2paMarker(filepath, c2pa_ai);
         if (result.has_c2pa_manifest) {
-            result.findings.push_back("Manifesto C2PA (Content Credentials) detectado no bloco JPEG APP11.");
+            result.c2pa_declares_ai = c2pa_ai;
+            if (c2pa_ai) {
+                result.has_ai_source_tag = true;
+                result.findings.push_back(
+                    "MANIFESTO C2PA DECLARA MÍDIA SINTÉTICA/IA no bloco JPEG APP11 (Content Credentials)."
+                );
+            } else {
+                result.findings.push_back(
+                    "Marcador C2PA (Content Credentials) detectado no bloco JPEG APP11 (assinatura criptográfica não verificada localmente)."
+                );
+            }
         }
     }
 
@@ -248,11 +326,13 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
                 int dpi = static_cast<int>(std::round(ppu_x * 0.0254));
                 result.png_dpi = dpi;
                 if (dpi == 72 || dpi == 96 || dpi == 120 || dpi == 144) {
+                    result.has_screen_dpi = true;
                     result.findings.push_back(
                         "Chunk PNG pHYs indica " + std::to_string(dpi) +
                         " DPI: densidade típica de captura de tela (Print/Monitor)."
                     );
-                } else if (dpi == 300 || dpi == 600 || dpi == 1200) {
+                } else if (dpi == 200 || dpi == 300 || dpi == 400 || dpi == 600 || dpi == 1200) {
+                    result.has_scanner_dpi = true;
                     result.findings.push_back(
                         "Chunk PNG pHYs indica " + std::to_string(dpi) +
                         " DPI: densidade óptica padrão de Scanner."
@@ -279,8 +359,8 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
             }
         }
 
-        // 4. Chunks tEXt e iTXt: parâmetros de geração de IA (Stable Diffusion/ComfyUI) e Software
-        else if ((chunk_type == "tEXt" || chunk_type == "iTXt") && length > 2) {
+        // 4. Chunks tEXt, iTXt e zTXt: parâmetros de geração de IA (Stable Diffusion/ComfyUI) e Software
+        else if ((chunk_type == "tEXt" || chunk_type == "iTXt" || chunk_type == "zTXt") && length > 2) {
             result.has_png_chunks = true;
             auto null_it = std::find(data.begin(), data.end(), 0);
             if (null_it != data.end()) {
@@ -289,7 +369,7 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
 
                 if (chunk_type == "tEXt") {
                     value.assign(null_it + 1, data.end());
-                } else {
+                } else if (chunk_type == "iTXt") {
                     size_t pos = static_cast<size_t>(std::distance(data.begin(), null_it)) + 1;
                     if (pos + 2 < data.size() && data[pos] == 0) {
                         size_t nulls_found = 0;
@@ -303,6 +383,7 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
                         }
                     }
                 }
+                // Para zTXt e iTXt comprimido, a keyword (descomprimida) ainda é auditada abaixo
 
                 std::string kw_lower = toLower(keyword);
                 if (kw_lower == "parameters" || kw_lower == "prompt" ||
@@ -336,11 +417,22 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
             }
         }
 
-        // 5. Chunk caBX: manifesto criptográfico C2PA nativo em PNG
+        // 5. Chunk caBX: manifesto C2PA nativo em PNG
         else if (chunk_type == "caBX") {
             result.has_png_chunks = true;
             result.has_c2pa_manifest = true;
-            result.findings.push_back("Manifesto C2PA (chunk caBX) detectado no arquivo PNG.");
+            std::string raw_cabx(data.begin(), data.end());
+            if (payloadIndicatesC2paAi(raw_cabx)) {
+                result.c2pa_declares_ai = true;
+                result.has_ai_source_tag = true;
+                result.findings.push_back(
+                    "MANIFESTO C2PA (chunk caBX) NO PNG DECLARA MÍDIA SINTÉTICA/IA."
+                );
+            } else {
+                result.findings.push_back(
+                    "Marcador C2PA (chunk caBX) detectado no PNG (assinatura criptográfica não verificada localmente)."
+                );
+            }
         }
     }
 
@@ -350,7 +442,7 @@ bool MetadataAuditor::inspectPngChunks(const std::string& filepath, MetadataAudi
 void MetadataAuditor::inspectExifAndXmp(const std::string& filepath, MetadataAuditResult& result) {
     try {
         auto image = Exiv2::ImageFactory::open(filepath);
-        if (!image) return;
+        if (image.get() == nullptr) return;
         image->readMetadata();
 
         Exiv2::ExifData& exif = image->exifData();
@@ -382,9 +474,48 @@ void MetadataAuditor::inspectExifAndXmp(const std::string& filepath, MetadataAud
 
         std::string exposure = getExifStr("Exif.Photo.ExposureTime");
         std::string iso = getExifStr("Exif.Photo.ISOSpeedRatings");
+        std::string orient_str = getExifStr("Exif.Image.Orientation");
+        if (!orient_str.empty()) {
+            try {
+                int ori = std::stoi(orient_str);
+                if (ori >= 1 && ori <= 8) result.exif_orientation = ori;
+            } catch (...) {}
+        }
+
+        // Leitura estruturada de DPI no EXIF (fundamental para documentos digitalizados em JPEG)
+        std::string xres_str = getExifStr("Exif.Image.XResolution");
+        std::string yres_str = getExifStr("Exif.Image.YResolution");
+        std::string unit_str = getExifStr("Exif.Image.ResolutionUnit");
+        if (!xres_str.empty() && !yres_str.empty()) {
+            double rx = parseExifRational(xres_str);
+            double ry = parseExifRational(yres_str);
+            int unit = 2; // Padrão EXIF = polegadas (DPI)
+            if (!unit_str.empty()) {
+                try { unit = std::stoi(unit_str); } catch (...) {}
+            }
+            if (rx > 0.0 && std::abs(rx - ry) < 1.0) {
+                int dpi = (unit == 3)
+                    ? static_cast<int>(std::round(rx * 2.54))
+                    : static_cast<int>(std::round(rx));
+                result.exif_dpi = dpi;
+                if (!result.has_camera_tags) {
+                    if (dpi == 200 || dpi == 300 || dpi == 400 || dpi == 600 || dpi == 1200) {
+                        result.has_scanner_dpi = true;
+                        result.findings.push_back(
+                            "Resolução EXIF indica " + std::to_string(dpi) +
+                            " DPI sem tags de exposição de câmera: densidade óptica típica de Scanner."
+                        );
+                    }
+                }
+            }
+        }
 
         if (!result.camera_make.empty() || !result.camera_model.empty() || !exposure.empty() || !iso.empty()) {
             result.has_camera_tags = true;
+            // Se houver tags de câmera (exposição/ISO/modelo), EXIF 300 DPI pode ser apenas padrão de impressão da câmera
+            if (result.has_scanner_dpi && result.png_dpi <= 0) {
+                result.has_scanner_dpi = false;
+            }
         }
 
         if (!result.software_tag.empty()) {
@@ -399,11 +530,19 @@ void MetadataAuditor::inspectExifAndXmp(const std::string& filepath, MetadataAud
 
         if (!result.date_original.empty() && !result.date_modified.empty() &&
             result.date_original != result.date_modified) {
-            result.timestamp_mismatch = true;
-            result.findings.push_back(
-                "Divergência temporal: Captura (" + result.date_original +
-                ") difere da modificação (" + result.date_modified + ")."
-            );
+            long long t_orig = 0, t_mod = 0;
+            bool significant_diff = true;
+            if (parseExifTimestampSeconds(result.date_original, t_orig) &&
+                parseExifTimestampSeconds(result.date_modified, t_mod)) {
+                significant_diff = (std::llabs(t_mod - t_orig) > 2);
+            }
+            if (significant_diff) {
+                result.timestamp_mismatch = true;
+                result.findings.push_back(
+                    "Divergência temporal: Captura (" + result.date_original +
+                    ") difere da modificação (" + result.date_modified + ")."
+                );
+            }
         }
 
         for (const auto& entry : xmp) {
@@ -438,25 +577,54 @@ void MetadataAuditor::inspectExifAndXmp(const std::string& filepath, MetadataAud
     }
 }
 
-bool MetadataAuditor::scanForC2paMarker(const std::string& filepath) {
+bool MetadataAuditor::scanForC2paMarker(const std::string& filepath, bool& out_declares_ai) {
+    out_declares_ai = false;
     std::ifstream file(filepath, std::ios::binary);
     if (!file) return false;
 
-    std::vector<char> buffer((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    const std::string target = "c2pa";
+    uint8_t soi[2]{};
+    file.read(reinterpret_cast<char*>(soi), 2);
+    if (file.gcount() < 2 || soi[0] != 0xFF || soi[1] != 0xD8) {
+        return false;
+    }
 
-    for (size_t i = 0; i + 16 < buffer.size(); ++i) {
-        if (static_cast<unsigned char>(buffer[i]) == 0xFF &&
-            static_cast<unsigned char>(buffer[i + 1]) == 0xEB) {
-            size_t search_end = std::min(buffer.size(), i + 32);
-            auto it = std::search(buffer.begin() + i, buffer.begin() + search_end,
-                                  target.begin(), target.end());
-            if (it != buffer.begin() + search_end) {
-                return true;
+    bool found_c2pa = false;
+    while (file.good()) {
+        int b = file.get();
+        if (b == EOF) break;
+        if (b != 0xFF) continue;
+
+        int marker = file.get();
+        while (marker == 0xFF) marker = file.get();
+        if (marker == EOF || marker == 0xD9 || marker == 0xDA) break; // EOI ou SOS
+
+        // Marcadores sem payload
+        if ((marker >= 0xD0 && marker <= 0xD8) || marker == 0x01) continue;
+
+        uint8_t len_bytes[2]{};
+        file.read(reinterpret_cast<char*>(len_bytes), 2);
+        if (file.gcount() < 2) break;
+
+        uint16_t seg_len = static_cast<uint16_t>((len_bytes[0] << 8) | len_bytes[1]);
+        if (seg_len < 2) break;
+        size_t payload_len = static_cast<size_t>(seg_len - 2);
+
+        if (marker == 0xEB) { // APP11 (JUMBF / C2PA)
+            std::string payload(payload_len, '\0');
+            file.read(&payload[0], static_cast<std::streamsize>(payload_len));
+            if (file.gcount() < static_cast<std::streamsize>(payload_len)) break;
+
+            if (payload.find("c2pa") != std::string::npos || payload.find("jumb") != std::string::npos) {
+                found_c2pa = true;
+                if (payloadIndicatesC2paAi(payload)) {
+                    out_declares_ai = true;
+                }
             }
+        } else {
+            file.seekg(static_cast<std::streamoff>(payload_len), std::ios::cur);
         }
     }
-    return false;
+    return found_c2pa;
 }
 
 void MetadataAuditor::computeScoreAndFlags(MetadataAuditResult& result) {
@@ -470,8 +638,8 @@ void MetadataAuditor::computeScoreAndFlags(MetadataAuditResult& result) {
         );
     }
 
-    const bool has_provenance_metadata = result.has_exif || result.has_xmp || result.has_c2pa_manifest;
-    const bool has_any_metadata = has_provenance_metadata || result.has_png_chunks;
+    const bool has_provenance_metadata = result.has_exif || result.has_xmp;
+    const bool has_any_metadata = has_provenance_metadata || result.has_png_chunks || result.has_c2pa_manifest;
 
     double score = 0.85;
 
@@ -480,14 +648,14 @@ void MetadataAuditor::computeScoreAndFlags(MetadataAuditResult& result) {
         score = 0.45;
         result.confidence_weight = 0.35;
     } else if (result.is_valid_png && !has_provenance_metadata) {
-        // PNG contendo apenas chunks estruturais (ex.: pHYs) sem EXIF/XMP: típica exportação de editor
-        score = 0.55;
-        result.confidence_weight = 0.55;
-        result.findings.push_back(
-            "Arquivo em formato PNG sem metadados originais de câmera (EXIF/XMP ausentes): indício de re-exportação."
-        );
-        if (result.png_dpi == 300 || result.png_dpi == 600 || result.png_dpi == 1200) {
-            score -= 0.10;
+        // PNG contendo chunks estruturais (ex.: pHYs de Scanner ou Print) sem EXIF/XMP:
+        // neutro (delegando a validação principal aos sinais físicos)
+        score = (result.has_scanner_dpi || result.has_screen_dpi) ? 0.72 : 0.55;
+        result.confidence_weight = (result.has_scanner_dpi || result.has_screen_dpi) ? 0.45 : 0.55;
+        if (!result.has_scanner_dpi && !result.has_screen_dpi) {
+            result.findings.push_back(
+                "Arquivo em formato PNG sem metadados originais de câmera (EXIF/XMP ausentes): indício de re-exportação."
+            );
         }
     } else {
         result.confidence_weight = 0.85;

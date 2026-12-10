@@ -182,6 +182,7 @@ std::string escapeHtml(const std::string& s) {
             case '<':  out += "&lt;"; break;
             case '>':  out += "&gt;"; break;
             case '"':  out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
             default:   out += c; break;
         }
     }
@@ -202,10 +203,29 @@ std::string sourceToLabel(DeclaredSource src) {
 // ============================================================================
 
 double computeResidualFftZScore(const cv::Mat& residual_64f, cv::Mat& out_heatmap_bgr) {
+    // Se o resíduo for praticamente nulo (ex.: captura de tela totalmente chapada),
+    // não há espectro de ruído para acusar periodicidade sintética
+    double max_abs_res = 0.0;
+    cv::minMaxLoc(cv::abs(residual_64f), nullptr, &max_abs_res);
+    if (max_abs_res < 1e-6 || residual_64f.rows < 16 || residual_64f.cols < 16) {
+        out_heatmap_bgr = cv::Mat::zeros(residual_64f.size(), CV_8UC3);
+        return 0.0;
+    }
+
+    // Aplica janela de Hanning antes da DFT 2D para suprimir vazamento espectral das bordas
+    cv::Mat centered = residual_64f - cv::mean(residual_64f)[0];
+    cv::Mat hann;
+    cv::createHanningWindow(hann, centered.size(), CV_64F);
+    cv::Mat windowed = centered.mul(hann);
+
+    // Garante dimensões ótimas PARES para que o FFT Shift de quadrantes seja exato
+    int m = cv::getOptimalDFTSize(windowed.rows);
+    if (m & 1) m = cv::getOptimalDFTSize(m + 1);
+    int n = cv::getOptimalDFTSize(windowed.cols);
+    if (n & 1) n = cv::getOptimalDFTSize(n + 1);
+
     cv::Mat padded;
-    int m = cv::getOptimalDFTSize(residual_64f.rows);
-    int n = cv::getOptimalDFTSize(residual_64f.cols);
-    cv::copyMakeBorder(residual_64f, padded, 0, m - residual_64f.rows, 0, n - residual_64f.cols,
+    cv::copyMakeBorder(windowed, padded, 0, m - windowed.rows, 0, n - windowed.cols,
                        cv::BORDER_CONSTANT, cv::Scalar::all(0));
 
     cv::Mat complex_img;
@@ -218,7 +238,7 @@ double computeResidualFftZScore(const cv::Mat& residual_64f, cv::Mat& out_heatma
     mag += cv::Scalar::all(1e-12);
     cv::log(mag, mag);
 
-    // Centraliza quadrantes (FFT Shift)
+    // Centraliza quadrantes (FFT Shift exato pois m e n são pares)
     int cx = mag.cols / 2;
     int cy = mag.rows / 2;
     cv::Mat q0(mag, cv::Rect(0, 0, cx, cy));
@@ -229,18 +249,24 @@ double computeResidualFftZScore(const cv::Mat& residual_64f, cv::Mat& out_heatma
     q0.copyTo(tmp); q3.copyTo(q0); tmp.copyTo(q3);
     q1.copyTo(tmp); q2.copyTo(q1); tmp.copyTo(q2);
 
-    // Mascara os eixos centrais (DC + bordas ortogonais naturais) para medir apenas picos periódicos de IA
-    cv::Mat masked = mag.clone();
-    cv::rectangle(masked, cv::Rect(0, cy - 6, masked.cols, 13), cv::Scalar(0), cv::FILLED);
-    cv::rectangle(masked, cv::Rect(cx - 6, 0, 13, masked.rows), cv::Scalar(0), cv::FILLED);
+    // Máscara binária excluindo os eixos centrais (DC + bordas ortogonais naturais)
+    // tanto no cálculo de média/desvio quanto na busca de máximo (evita bug de log negativo vs. 0)
+    cv::Mat valid_mask = cv::Mat::ones(mag.size(), CV_8U);
+    int axis_half = std::min(6, std::min(cx, cy) - 1);
+    if (axis_half > 0) {
+        cv::rectangle(valid_mask, cv::Rect(0, cy - axis_half, mag.cols, 2 * axis_half + 1),
+                      cv::Scalar(0), cv::FILLED);
+        cv::rectangle(valid_mask, cv::Rect(cx - axis_half, 0, 2 * axis_half + 1, mag.rows),
+                      cv::Scalar(0), cv::FILLED);
+    }
 
     cv::Scalar mean_v, std_v;
-    cv::meanStdDev(mag, mean_v, std_v);
+    cv::meanStdDev(mag, mean_v, std_v, valid_mask);
 
     double max_off_axis = 0.0;
-    cv::minMaxLoc(masked, nullptr, &max_off_axis);
+    cv::minMaxLoc(mag, nullptr, &max_off_axis, nullptr, nullptr, valid_mask);
 
-    double z_score = (max_off_axis - mean_v[0]) / (std_v[0] + 1e-9);
+    double z_score = (std_v[0] > 1e-6) ? ((max_off_axis - mean_v[0]) / std_v[0]) : 0.0;
 
     cv::Mat norm_mag, mag_8u;
     cv::normalize(mag, norm_mag, 0, 255, cv::NORM_MINMAX);
@@ -262,12 +288,12 @@ struct CaseMetadata {
     std::string prnu_ref_info = "Nenhuma (Analise Cega de Sensor - Nivel 1)";
 };
 
-void exportJsonReport(const std::string& json_path,
+bool exportJsonReport(const std::string& json_path,
                       const CaseMetadata& meta_case,
                       const ForensicEvidenceBundle& bundle,
                       const FinalForensicVerdict& verdict) {
     std::ofstream out(json_path);
-    if (!out.is_open()) return;
+    if (!out.is_open()) return false;
 
     out << std::fixed << std::setprecision(4);
     out << "{\n";
@@ -337,15 +363,16 @@ void exportJsonReport(const std::string& json_path,
     }
     out << "  ]\n";
     out << "}\n";
+    return out.good();
 }
 
-void exportHtmlReport(const std::string& html_path,
+bool exportHtmlReport(const std::string& html_path,
                       const CaseMetadata& meta_case,
                       const ForensicEvidenceBundle& bundle,
                       const FinalForensicVerdict& verdict,
                       bool has_dct_map) {
     std::ofstream out(html_path);
-    if (!out.is_open()) return;
+    if (!out.is_open()) return false;
 
     std::string badge_color = "#b91c1c"; // Vermelho (Baixa confiabilidade)
     if (verdict.category == ReliabilityVerdict::HIGH_RELIABILITY) badge_color = "#15803d";
@@ -491,6 +518,7 @@ void exportHtmlReport(const std::string& html_path,
 </body>
 </html>
 )";
+    return out.good();
 }
 
 // ============================================================================
@@ -521,7 +549,7 @@ int runEnrollMode(const std::string& dir_path,
         return 1;
     }
 
-    std::vector<cv::Mat> images;
+    std::vector<std::string> valid_paths;
     cv::Size expected_size;
 
     for (const auto& entry : fs::directory_iterator(dir_path)) {
@@ -532,31 +560,32 @@ int runEnrollMode(const std::string& dir_path,
             continue;
         }
 
-        cv::Mat img = cv::imread(entry.path().string(), cv::IMREAD_COLOR);
+        // Lê ignorando rotação EXIF para manter alinhamento físico com o sensor
+        cv::Mat img = cv::imread(entry.path().string(), cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
         if (img.empty()) continue;
 
-        if (images.empty()) {
+        if (valid_paths.empty()) {
             expected_size = img.size();
-            images.push_back(img);
-            std::cout << "[+] Carregada: " << entry.path().filename().string()
+            valid_paths.push_back(entry.path().string());
+            std::cout << "[+] Validada: " << entry.path().filename().string()
                       << " (" << img.cols << "x" << img.rows << ")\n";
         } else if (img.size() == expected_size) {
-            images.push_back(img);
-            std::cout << "[+] Carregada: " << entry.path().filename().string() << "\n";
+            valid_paths.push_back(entry.path().string());
+            std::cout << "[+] Validada: " << entry.path().filename().string() << "\n";
         } else {
             std::cout << "[!] Ignorada (resolucao divergente): "
                       << entry.path().filename().string() << "\n";
         }
     }
 
-    if (images.size() < 3) {
+    if (valid_paths.size() < 3) {
         std::cerr << "Erro: Sao necessarias pelo menos 3 imagens de mesma resolucao (recomendado: 20 a 50).\n";
         return 1;
     }
 
-    std::cout << "\nEstimando impressao digital mestra K_hat com " << images.size() << " imagens...\n";
-    FingerprintProfile profile = PrnuExtractor::buildCameraProfile(
-        images, device_name.empty() ? "camera_cadastrada" : device_name);
+    std::cout << "\nEstimando impressao digital mestra K_hat em streaming com " << valid_paths.size() << " imagens...\n";
+    FingerprintProfile profile = PrnuExtractor::buildCameraProfileFromPaths(
+        valid_paths, device_name.empty() ? "camera_cadastrada" : device_name);
 
     fs::path out_p(out_bin_path);
     if (out_p.has_parent_path()) {
@@ -594,25 +623,26 @@ int main(int argc, char* argv[]) {
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        auto nextVal = [&](const std::string& flag) -> std::string {
+        auto nextVal = [&](const std::string& flag, std::string& out_val) -> bool {
             if (i + 1 >= argc) {
                 std::cerr << "Erro: Faltando argumento apos " << flag << "\n";
-                std::exit(1);
+                return false;
             }
-            return argv[++i];
+            out_val = argv[++i];
+            return true;
         };
 
         if (arg == "--help" || arg == "-h") { printUsage(argv[0]); return 0; }
         else if (arg == "--enroll")      enroll_mode = true;
-        else if (arg == "--dir")         enroll_dir = nextVal(arg);
-        else if (arg == "--name")        device_name = nextVal(arg);
-        else if (arg == "--out")         enroll_out = nextVal(arg);
-        else if (arg == "--image")       image_path = nextVal(arg);
-        else if (arg == "--mode")        mode_str = nextVal(arg);
-        else if (arg == "--source")      source_str = nextVal(arg);
-        else if (arg == "--fingerprint") fingerprint_path = nextVal(arg);
-        else if (arg == "--ref-image")   ref_image_path = nextVal(arg);
-        else if (arg == "--out-dir")     out_dir = nextVal(arg);
+        else if (arg == "--dir")         { if (!nextVal(arg, enroll_dir)) return 1; }
+        else if (arg == "--name")        { if (!nextVal(arg, device_name)) return 1; }
+        else if (arg == "--out")         { if (!nextVal(arg, enroll_out)) return 1; }
+        else if (arg == "--image")       { if (!nextVal(arg, image_path)) return 1; }
+        else if (arg == "--mode")        { if (!nextVal(arg, mode_str)) return 1; }
+        else if (arg == "--source")      { if (!nextVal(arg, source_str)) return 1; }
+        else if (arg == "--fingerprint") { if (!nextVal(arg, fingerprint_path)) return 1; }
+        else if (arg == "--ref-image")   { if (!nextVal(arg, ref_image_path)) return 1; }
+        else if (arg == "--out-dir")     { if (!nextVal(arg, out_dir)) return 1; }
         else {
             std::cerr << "Parametro desconhecido: " << arg << "\n";
             printUsage(argv[0]);
@@ -656,21 +686,23 @@ int main(int argc, char* argv[]) {
 
     std::cout << "[1/6] Auditando metadados EXIF/XMP/C2PA e tabelas DQT...\n";
     bundle.metadata = MetadataAuditor::analyze(image_path);
-    if (bundle.metadata.image_width == 0) {
-        bundle.metadata.image_width = bgr_image.cols;
-        bundle.metadata.image_height = bgr_image.rows;
-    }
+    // Garante consistência dimensional com a imagem orientada pelo OpenCV
+    bundle.metadata.image_width = bgr_image.cols;
+    bundle.metadata.image_height = bgr_image.rows;
 
     std::cout << "[2/6] Analisando coeficientes DCT do bitstream JPEG...\n";
-    bundle.dct = DctForensics::analyze(image_path);
+    bundle.dct = DctForensics::analyze(image_path, bundle.metadata.exif_orientation);
 
     std::cout << "[3/6] Classificando origem fisica (Algoritmo EM CFA / Ruido 1D / Print)...\n";
     bundle.source = SourceClassifier::analyze(bgr_image, declared_source, &bundle.metadata);
 
     const bool is_print_context = (declared_source == DeclaredSource::PRINT || bundle.source.inferred_source == DeclaredSource::PRINT);
+    const int ela_quality = (bundle.metadata.is_valid_jpeg &&
+                             bundle.metadata.estimated_jpeg_quality >= 88 &&
+                             bundle.metadata.estimated_jpeg_quality <= 92) ? 85 : 90;
 
-    std::cout << "[4/6] Executando ELA e correlacao cromatica YCbCr...\n";
-    bundle.spatial = SpatialForensics::analyze(bgr_image, 90, is_print_context);
+    std::cout << "[4/6] Executando ELA (Q=" << ela_quality << ") e correlacao cromatica YCbCr...\n";
+    bundle.spatial = SpatialForensics::analyze(bgr_image, ela_quality, is_print_context);
 
     std::cout << "[5/6] Extraindo residuo Wavelet de Mihcak e espectro FFT 2D...\n";
     cv::Mat prnu_residual = PrnuExtractor::extractResidual(bgr_image);
@@ -681,8 +713,9 @@ int main(int argc, char* argv[]) {
         std::cout << "[6/6] Comparando PRNU contra impressao digital cadastrada (.bin)...\n";
         FingerprintProfile profile;
         if (PrnuExtractor::loadFingerprint(fingerprint_path, profile)) {
+            cv::Mat bgr_raw = cv::imread(image_path, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
             bundle.has_prnu_reference = true;
-            bundle.prnu_pce = PrnuExtractor::compareWithFingerprint(bgr_image, profile);
+            bundle.prnu_pce = PrnuExtractor::compareWithFingerprint(bgr_raw.empty() ? bgr_image : bgr_raw, profile);
             case_meta.prnu_ref_info = profile.device_name + " (" +
                                       std::to_string(profile.calibration_count) + " fotos)";
             bundle.source.findings.push_back(bundle.prnu_pce.diagnostic);
@@ -691,10 +724,11 @@ int main(int argc, char* argv[]) {
         }
     } else if (!ref_image_path.empty()) {
         std::cout << "[6/6] Comparando PRNU par-a-par com imagem de referencia...\n";
-        cv::Mat ref_img = cv::imread(ref_image_path, cv::IMREAD_COLOR);
+        cv::Mat bgr_raw = cv::imread(image_path, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
+        cv::Mat ref_img = cv::imread(ref_image_path, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
         if (!ref_img.empty()) {
             bundle.has_prnu_reference = true;
-            bundle.prnu_pce = PrnuExtractor::compareTwoImages(bgr_image, ref_img);
+            bundle.prnu_pce = PrnuExtractor::compareTwoImages(bgr_raw.empty() ? bgr_image : bgr_raw, ref_img);
             case_meta.prnu_ref_info = "Comparacao direta com " + ref_image_path;
             bundle.source.findings.push_back(bundle.prnu_pce.diagnostic);
         }
@@ -705,22 +739,33 @@ int main(int argc, char* argv[]) {
     // Fusão probabilística final
     FinalForensicVerdict verdict = FusionEngine::evaluate(bundle);
 
-    // Salva artefatos visuais e laudos HTML/JSON
+    // Salva artefatos visuais e laudos HTML/JSON com verificação de escrita
     fs::create_directories(out_dir);
-    cv::imwrite(out_dir + "/imagem_original.png", bgr_image);
+    auto savePng = [&](const std::string& filename, const cv::Mat& img) {
+        if (img.empty()) return;
+        std::string full_path = out_dir + "/" + filename;
+        if (!cv::imwrite(full_path, img)) {
+            std::cerr << "Aviso: Falha ao gravar artefato visual: " << full_path << "\n";
+        }
+    };
+    savePng("imagem_original.png", bgr_image);
     if (bundle.dct.success && !bundle.dct.tampering_heatmap_bgr.empty()) {
-        cv::imwrite(out_dir + "/dct_heatmap.png", bundle.dct.tampering_heatmap_bgr);
+        savePng("dct_heatmap.png", bundle.dct.tampering_heatmap_bgr);
     }
-    cv::imwrite(out_dir + "/ela_amplificada.png", bundle.spatial.ela.ela_amplified_bgr);
-    cv::imwrite(out_dir + "/ela_heatmap.png", bundle.spatial.ela.ela_anomaly_heatmap_bgr);
-    cv::imwrite(out_dir + "/ycbcr_heatmap.png", bundle.spatial.ycbcr.chroma_corr_heatmap_bgr);
-    cv::imwrite(out_dir + "/cfa_spectrum.png", bundle.source.cfa.cfa_spectrum_heatmap_bgr);
-    cv::imwrite(out_dir + "/fft_residual.png", fft_heatmap_bgr);
+    savePng("ela_amplificada.png", bundle.spatial.ela.ela_amplified_bgr);
+    savePng("ela_heatmap.png", bundle.spatial.ela.ela_anomaly_heatmap_bgr);
+    savePng("ycbcr_heatmap.png", bundle.spatial.ycbcr.chroma_corr_heatmap_bgr);
+    savePng("cfa_spectrum.png", bundle.source.cfa.cfa_spectrum_heatmap_bgr);
+    savePng("fft_residual.png", fft_heatmap_bgr);
 
     std::string json_out = out_dir + "/laudo_pericial.json";
     std::string html_out = out_dir + "/laudo_pericial.html";
-    exportJsonReport(json_out, case_meta, bundle, verdict);
-    exportHtmlReport(html_out, case_meta, bundle, verdict, bundle.dct.success);
+    if (!exportJsonReport(json_out, case_meta, bundle, verdict)) {
+        std::cerr << "Aviso: Falha ao gravar laudo JSON em: " << json_out << "\n";
+    }
+    if (!exportHtmlReport(html_out, case_meta, bundle, verdict, bundle.dct.success)) {
+        std::cerr << "Aviso: Falha ao gravar laudo HTML em: " << html_out << "\n";
+    }
 
     // Resumo no terminal
     std::cout << std::fixed << std::setprecision(2);

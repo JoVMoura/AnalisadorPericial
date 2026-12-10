@@ -25,15 +25,20 @@ struct MetadataAuditResult {
     int estimated_jpeg_quality = -1;
     bool high_compression_detected = false; // Q < 60 (degrada evidências físicas)
 
-    // Resultados específicos de Chunks PNG
+    // Resultados específicos de Chunks PNG e DPI estruturado
     bool has_png_chunks = false;
     int png_dpi = -1;
+    int exif_dpi = -1;
+    int exif_orientation = 1;       // 1..8 conforme padrão EXIF Orientation
+    bool has_screen_dpi = false;    // 72, 96, 120, 144 DPI
+    bool has_scanner_dpi = false;   // 200, 300, 400, 600, 1200 DPI
     std::string png_icc_profile;
 
     // Resultados EXIF / XMP / C2PA (Exiv2 + Scan Binário)
     bool has_exif = false;
     bool has_xmp = false;
     bool has_c2pa_manifest = false;
+    bool c2pa_declares_ai = false;
     bool has_camera_tags = false;
     bool has_editing_software_tag = false;
     bool has_xmp_edit_history = false;
@@ -62,7 +67,7 @@ private:
     static int matchStandardIjgTable(const std::array<uint16_t, 64>& table, bool is_luminance);
     static bool inspectPngChunks(const std::string& filepath, MetadataAuditResult& result);
     static void inspectExifAndXmp(const std::string& filepath, MetadataAuditResult& result);
-    static bool scanForC2paMarker(const std::string& filepath);
+    static bool scanForC2paMarker(const std::string& filepath, bool& out_declares_ai);
     static void computeScoreAndFlags(MetadataAuditResult& result);
 };
 

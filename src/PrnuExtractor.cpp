@@ -350,9 +350,28 @@ cv::Point PrnuExtractor::findCropOffsetViaFFT(const cv::Mat& W_patch,
     cv::Rect valid_shifts(0, 0, W - w + 1, H - h + 1);
     cv::Mat valid_corr = corr(valid_shifts);
 
+    // Normaliza pela norma L2 local de K_full (Correlação Cruzada Normalizada - NCC)
+    // via imagem integral O(H*W), impedindo que bordas de alta variância gerem falsos picos
+    cv::Mat Y_sq = Y_centered.mul(Y_centered);
+    cv::Mat sq_int;
+    cv::integral(Y_sq, sq_int, CV_64F);
+
+    cv::Mat ncc(valid_corr.size(), CV_64F);
+    for (int y = 0; y < valid_corr.rows; ++y) {
+        const double* c_row = valid_corr.ptr<double>(y);
+        double* n_row = ncc.ptr<double>(y);
+        const double* int_top = sq_int.ptr<double>(y);
+        const double* int_bot = sq_int.ptr<double>(y + h);
+        for (int x = 0; x < valid_corr.cols; ++x) {
+            double local_energy = int_bot[x + w] - int_top[x + w] - int_bot[x] + int_top[x];
+            double denom = std::sqrt(std::max(1e-18, local_energy));
+            n_row[x] = c_row[x] / denom;
+        }
+    }
+
     double min_v = 0.0, max_v = 0.0;
     cv::Point min_loc, max_loc;
-    cv::minMaxLoc(valid_corr, &min_v, &max_v, &min_loc, &max_loc);
+    cv::minMaxLoc(ncc, &min_v, &max_v, &min_loc, &max_loc);
 
     out_peak_val = max_v;
     return max_loc;
@@ -424,6 +443,9 @@ PceResult PrnuExtractor::matchAlignedOrCropped(const cv::Mat& W_suspect_raw,
                              : K_target;
 
         LocalPrnuCheck local_chk = checkLocalPrnuConsistency(W_best, K_best);
+        best_result.local_tampering_detected = local_chk.local_tampering_detected;
+        best_result.local_absent_blocks = local_chk.absent_blocks;
+        best_result.local_absent_ratio = local_chk.absent_ratio;
         if (local_chk.local_tampering_detected) {
             double global_pce = best_result.pce_value;
             double pct = local_chk.absent_ratio * 100.0;
@@ -484,7 +506,9 @@ PceResult PrnuExtractor::compareTwoImages(const cv::Mat& suspect_bgr,
     if (suspect_bgr.rows <= reference_bgr.rows && suspect_bgr.cols <= reference_bgr.cols) {
         return matchAlignedOrCropped(W_suspect, I_ref.mul(W_ref));
     }
-    return matchAlignedOrCropped(I_ref.mul(W_ref), W_suspect);
+    PceResult res = matchAlignedOrCropped(I_ref.mul(W_ref), W_suspect);
+    res.was_cropped = false; // A imagem de referência é que era menor que a suspeita
+    return res;
 }
 
 // ============================================================================
@@ -586,12 +610,17 @@ cv::Mat PrnuExtractor::mihcakSubbandShrinkage(const cv::Mat& subband, double sig
 }
 
 cv::Mat PrnuExtractor::denoiseChannelMihcak(const cv::Mat& channel_64f, int levels, double sigma0) {
+    // Margem refletida de 16 pixels nas 4 bordas evita artefatos de wrap-around circular da DWT db4
+    const int margin = 16;
     const int block = 1 << levels;
-    const int pad_r = (block - (channel_64f.rows % block)) % block;
-    const int pad_c = (block - (channel_64f.cols % block)) % block;
+    const int padded_h_base = channel_64f.rows + 2 * margin;
+    const int padded_w_base = channel_64f.cols + 2 * margin;
+    const int pad_r = (block - (padded_h_base % block)) % block;
+    const int pad_c = (block - (padded_w_base % block)) % block;
 
     cv::Mat padded;
-    cv::copyMakeBorder(channel_64f, padded, 0, pad_r, 0, pad_c, cv::BORDER_REFLECT_101);
+    cv::copyMakeBorder(channel_64f, padded, margin, margin + pad_r, margin, margin + pad_c,
+                       cv::BORDER_REFLECT_101);
 
     const double sigma0_sq = sigma0 * sigma0;
     std::vector<cv::Mat> LH_list(levels), HL_list(levels), HH_list(levels);
@@ -611,7 +640,7 @@ cv::Mat PrnuExtractor::denoiseChannelMihcak(const cv::Mat& channel_64f, int leve
         current_LL = idwt2DLevel(current_LL, LH_list[l], HL_list[l], HH_list[l]);
     }
 
-    return current_LL(cv::Rect(0, 0, channel_64f.cols, channel_64f.rows)).clone();
+    return current_LL(cv::Rect(margin, margin, channel_64f.cols, channel_64f.rows)).clone();
 }
 
 void PrnuExtractor::zeroMeanColumnsAndRows(cv::Mat& mat) {
@@ -682,6 +711,51 @@ FingerprintProfile PrnuExtractor::buildCameraProfile(const std::vector<cv::Mat>&
     profile.k_hat = estimateCameraFingerprint(calibration_images, sigma0);
     profile.sensor_width = profile.k_hat.cols;
     profile.sensor_height = profile.k_hat.rows;
+    return profile;
+}
+
+FingerprintProfile PrnuExtractor::buildCameraProfileFromPaths(const std::vector<std::string>& image_paths,
+                                                              const std::string& device_name,
+                                                              double sigma0) {
+    FingerprintProfile profile;
+    profile.device_name = device_name;
+    profile.sigma0 = sigma0;
+
+    cv::Size expected_size;
+    cv::Mat numerator, denominator;
+    int used = 0;
+
+    for (const auto& path : image_paths) {
+        // IMREAD_IGNORE_ORIENTATION garante alinhamento físico 1:1 com a grade do sensor
+        cv::Mat img = cv::imread(path, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
+        if (img.empty()) continue;
+
+        if (used == 0) {
+            expected_size = img.size();
+            numerator = cv::Mat::zeros(expected_size, CV_64F);
+            denominator = cv::Mat::zeros(expected_size, CV_64F);
+        } else if (img.size() != expected_size) {
+            continue;
+        }
+
+        cv::Mat W = extractResidual(img, sigma0);
+        cv::Mat gray, I;
+        cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
+        gray.convertTo(I, CV_64F, 1.0 / 255.0);
+
+        numerator += W.mul(I);
+        denominator += I.mul(I);
+        used++;
+    }
+
+    if (used > 0) {
+        cv::Mat K_hat = numerator / (denominator + 1e-12);
+        zeroMeanColumnsAndRows(K_hat);
+        profile.k_hat = std::move(K_hat);
+        profile.calibration_count = used;
+        profile.sensor_width = expected_size.width;
+        profile.sensor_height = expected_size.height;
+    }
     return profile;
 }
 

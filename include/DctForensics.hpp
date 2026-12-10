@@ -40,13 +40,18 @@ struct DctForensicResult {
 
 class DctForensics {
 public:
-    static DctForensicResult analyze(const std::string& filepath);
+    static DctForensicResult analyze(const std::string& filepath, int exif_orientation = 1);
 
 private:
     static bool extractQuantizedDct(const std::string& filepath, QuantizedDctGrid& grid, std::vector<std::string>& findings);
-    static void analyzeGlobalHistograms(const QuantizedDctGrid& grid, DctForensicResult& result);
+    static void analyzeGlobalHistograms(const QuantizedDctGrid& grid, DctForensicResult& result,
+                                        std::array<int, 7>& out_ac_periods,
+                                        std::array<double, 7>& out_ac_snrs);
     static double computeBenfordDivergence(const QuantizedDctGrid& grid);
-    static void localizeTamperedRegions(const QuantizedDctGrid& grid, DctForensicResult& result);
+    static void localizeTamperedRegions(const QuantizedDctGrid& grid, DctForensicResult& result,
+                                        const std::array<int, 7>& ac_periods,
+                                        const std::array<double, 7>& ac_snrs,
+                                        int exif_orientation);
     static void computeFinalScore(DctForensicResult& result);
 };
 
