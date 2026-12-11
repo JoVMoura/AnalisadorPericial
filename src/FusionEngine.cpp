@@ -64,26 +64,6 @@ double FusionEngine::computeSourceScore(const ForensicEvidenceBundle& bundle,
     return std::clamp(0.50 + 0.45 * certainty * max_p, 0.50, 0.95);
 }
 
-double FusionEngine::computeAiSpectralScore(double fft_peak_zscore, std::vector<std::string>& notes) {
-    if (fft_peak_zscore <= 4.5) {
-        return 1.0;
-    }
-    if (fft_peak_zscore >= 8.5) {
-        notes.push_back(
-            "Picos espectrais periódicos severos no domínio FFT 2D (Z-Score = " +
-            std::to_string(fft_peak_zscore) + "): forte assinatura de upsampling de IA generativa."
-        );
-        return 0.05;
-    }
-
-    double t = (fft_peak_zscore - 4.5) / 4.0;
-    notes.push_back(
-        "Anomalia espectral moderada no domínio FFT 2D (Z-Score = " +
-        std::to_string(fft_peak_zscore) + ")."
-    );
-    return std::clamp(1.0 - 0.95 * t, 0.05, 1.0);
-}
-
 double FusionEngine::computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
                                            std::vector<std::string>& veto_notes) {
     double veto = 1.0;
@@ -209,7 +189,7 @@ FinalForensicVerdict FusionEngine::evaluate(const ForensicEvidenceBundle& bundle
         verdict.consolidated_findings.push_back(
             "ATENUAÇÃO POR ALTA COMPRESSÃO: Qualidade JPEG estimada em " +
             std::to_string(bundle.metadata.estimated_jpeg_quality) +
-            "%. Pesos dos testes físicos (CFA/PRNU/FFT) reduzidos para fator gamma = " +
+            "%. Pesos dos testes físicos (CFA/PRNU) reduzidos para fator gamma = " +
             std::to_string(gamma) + "."
         );
     }
@@ -248,27 +228,6 @@ FinalForensicVerdict FusionEngine::evaluate(const ForensicEvidenceBundle& bundle
                    src_score,
                    src_base_weight,
                    1.00,
-                   true);
-
-    double total_pixels = std::max(
-        1024.0,
-        static_cast<double>(bundle.metadata.image_width) * bundle.metadata.image_height
-    );
-    double adaptive_z_thresh = std::sqrt(2.0 * std::log(total_pixels / 2.0)) + 0.55;
-
-    double fft_score = 1.0;
-    if (bundle.fft_peak_zscore > adaptive_z_thresh) {
-        fft_score = std::clamp(1.0 - (bundle.fft_peak_zscore - adaptive_z_thresh) / 6.0, 0.05, 1.0);
-        verdict.consolidated_findings.push_back(
-            "Anomalia espectral no domínio FFT 2D (Z-Score = " +
-            std::to_string(bundle.fft_peak_zscore) +
-            " > limiar adaptativo " + std::to_string(adaptive_z_thresh) + ")."
-        );
-    }
-    registerModule("Análise Espectral FFT 2D (Artefatos de IA)",
-                   fft_score,
-                   0.85,
-                   0.95,
                    true);
 
     if (bundle.has_prnu_reference) {

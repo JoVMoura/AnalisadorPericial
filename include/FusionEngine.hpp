@@ -40,7 +40,6 @@ struct ForensicEvidenceBundle {
     SourceClassificationResult source;
 
     // Métricas opcionais / complementares
-    double fft_peak_zscore = 0.0;  // Do SignalForensics (espectro 2D de ruído residual)
     bool has_prnu_reference = false;
     PceResult prnu_pce;
 };
@@ -69,7 +68,6 @@ private:
     static double computeSourceScore(const ForensicEvidenceBundle& bundle,
                                      double& out_base_weight,
                                      std::vector<std::string>& notes);
-    static double computeAiSpectralScore(double fft_peak_zscore, std::vector<std::string>& notes);
     static double computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
                                         std::vector<std::string>& veto_notes);
     static ReliabilityVerdict classifyPercentage(double pct, std::string& out_label);

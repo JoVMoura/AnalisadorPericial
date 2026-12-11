@@ -198,60 +198,7 @@ std::string sourceToLabel(DeclaredSource src) {
 }
 
 // ============================================================================
-// 2. ANÁLISE ESPECTRAL FFT 2D SOBRE RESÍDUO WAVELET (DETECÇÃO DE UPSAMPLING IA)
-// ============================================================================
-
-double computeResidualFftZScore(const cv::Mat& residual_64f, cv::Mat& out_heatmap_bgr) {
-    cv::Mat padded;
-    int m = cv::getOptimalDFTSize(residual_64f.rows);
-    int n = cv::getOptimalDFTSize(residual_64f.cols);
-    cv::copyMakeBorder(residual_64f, padded, 0, m - residual_64f.rows, 0, n - residual_64f.cols,
-                       cv::BORDER_CONSTANT, cv::Scalar::all(0));
-
-    cv::Mat complex_img;
-    cv::dft(padded, complex_img, cv::DFT_COMPLEX_OUTPUT);
-
-    cv::Mat planes[2];
-    cv::split(complex_img, planes);
-    cv::Mat mag;
-    cv::magnitude(planes[0], planes[1], mag);
-    mag += cv::Scalar::all(1e-12);
-    cv::log(mag, mag);
-
-    // Centraliza quadrantes (FFT Shift)
-    int cx = mag.cols / 2;
-    int cy = mag.rows / 2;
-    cv::Mat q0(mag, cv::Rect(0, 0, cx, cy));
-    cv::Mat q1(mag, cv::Rect(cx, 0, cx, cy));
-    cv::Mat q2(mag, cv::Rect(0, cy, cx, cy));
-    cv::Mat q3(mag, cv::Rect(cx, cy, cx, cy));
-    cv::Mat tmp;
-    q0.copyTo(tmp); q3.copyTo(q0); tmp.copyTo(q3);
-    q1.copyTo(tmp); q2.copyTo(q1); tmp.copyTo(q2);
-
-    // Mascara os eixos centrais (DC + bordas ortogonais naturais) para medir apenas picos periódicos de IA
-    cv::Mat masked = mag.clone();
-    cv::rectangle(masked, cv::Rect(0, cy - 6, masked.cols, 13), cv::Scalar(0), cv::FILLED);
-    cv::rectangle(masked, cv::Rect(cx - 6, 0, 13, masked.rows), cv::Scalar(0), cv::FILLED);
-
-    cv::Scalar mean_v, std_v;
-    cv::meanStdDev(mag, mean_v, std_v);
-
-    double max_off_axis = 0.0;
-    cv::minMaxLoc(masked, nullptr, &max_off_axis);
-
-    double z_score = (max_off_axis - mean_v[0]) / (std_v[0] + 1e-9);
-
-    cv::Mat norm_mag, mag_8u;
-    cv::normalize(mag, norm_mag, 0, 255, cv::NORM_MINMAX);
-    norm_mag.convertTo(mag_8u, CV_8U);
-    cv::applyColorMap(mag_8u, out_heatmap_bgr, cv::COLORMAP_JET);
-
-    return z_score;
-}
-
-// ============================================================================
-// 3. EXPORTAÇÃO DE LAUDOS (JSON E HTML)
+// 2. EXPORTAÇÃO DE LAUDOS (JSON E HTML)
 // ============================================================================
 
 struct CaseMetadata {
@@ -321,7 +268,6 @@ void exportJsonReport(const std::string& json_path,
     out << "    \"cfa_combined_snr\": " << bundle.source.cfa.combined_cfa_score << ",\n";
     out << "    \"flat_noise_std\": " << bundle.source.flat_region_noise_std << ",\n";
     out << "    \"scanner_1d_anisotropy\": " << bundle.source.scanner_1d_anisotropy << ",\n";
-    out << "    \"fft_residual_peak_zscore\": " << bundle.fft_peak_zscore << ",\n";
     out << "    \"source_probabilities\": {\n";
     out << "      \"camera\": " << bundle.source.prob_camera << ",\n";
     out << "      \"scanner\": " << bundle.source.prob_scanner << ",\n";
@@ -481,10 +427,6 @@ void exportHtmlReport(const std::string& html_path,
     <div class="fig">
       <img src="cfa_spectrum.png" alt="Espectro CFA">
       <div class="fig-cap"><strong>Espectro FFT do Mapa EM (CFA)</strong><br>Picos nos cantos confirmam filtro Bayer de camera.</div>
-    </div>
-    <div class="fig">
-      <img src="fft_residual.png" alt="Espectro FFT Residual">
-      <div class="fig-cap"><strong>Espectro FFT 2D do Ruido Residual</strong><br>Picos fora dos eixos indicam upsampling de redes generativas.</div>
     </div>
   </div>
 </div>
@@ -654,31 +596,26 @@ int main(int argc, char* argv[]) {
     bundle.mode = mode;
     bundle.declared_source = declared_source;
 
-    std::cout << "[1/6] Auditando metadados EXIF/XMP/C2PA e tabelas DQT...\n";
+    std::cout << "[1/5] Auditando metadados EXIF/XMP/C2PA e tabelas DQT...\n";
     bundle.metadata = MetadataAuditor::analyze(image_path);
     if (bundle.metadata.image_width == 0) {
         bundle.metadata.image_width = bgr_image.cols;
         bundle.metadata.image_height = bgr_image.rows;
     }
 
-    std::cout << "[2/6] Analisando coeficientes DCT do bitstream JPEG...\n";
+    std::cout << "[2/5] Analisando coeficientes DCT do bitstream JPEG...\n";
     bundle.dct = DctForensics::analyze(image_path);
 
-    std::cout << "[3/6] Classificando origem fisica (Algoritmo EM CFA / Ruido 1D / Print)...\n";
+    std::cout << "[3/5] Classificando origem fisica (Algoritmo EM CFA / Ruido 1D / Print)...\n";
     bundle.source = SourceClassifier::analyze(bgr_image, declared_source, &bundle.metadata);
 
     const bool is_print_context = (declared_source == DeclaredSource::PRINT || bundle.source.inferred_source == DeclaredSource::PRINT);
 
-    std::cout << "[4/6] Executando ELA e correlacao cromatica YCbCr...\n";
+    std::cout << "[4/5] Executando ELA e correlacao cromatica YCbCr...\n";
     bundle.spatial = SpatialForensics::analyze(bgr_image, 90, is_print_context);
 
-    std::cout << "[5/6] Extraindo residuo Wavelet de Mihcak e espectro FFT 2D...\n";
-    cv::Mat prnu_residual = PrnuExtractor::extractResidual(bgr_image);
-    cv::Mat fft_heatmap_bgr;
-    bundle.fft_peak_zscore = computeResidualFftZScore(prnu_residual, fft_heatmap_bgr);
-
     if (!fingerprint_path.empty()) {
-        std::cout << "[6/6] Comparando PRNU contra impressao digital cadastrada (.bin)...\n";
+        std::cout << "[5/5] Comparando PRNU contra impressao digital cadastrada (.bin)...\n";
         FingerprintProfile profile;
         if (PrnuExtractor::loadFingerprint(fingerprint_path, profile)) {
             bundle.has_prnu_reference = true;
@@ -690,7 +627,7 @@ int main(int argc, char* argv[]) {
             std::cerr << "Aviso: Falha ao carregar perfil PRNU: " << fingerprint_path << "\n";
         }
     } else if (!ref_image_path.empty()) {
-        std::cout << "[6/6] Comparando PRNU par-a-par com imagem de referencia...\n";
+        std::cout << "[5/5] Comparando PRNU par-a-par com imagem de referencia...\n";
         cv::Mat ref_img = cv::imread(ref_image_path, cv::IMREAD_COLOR);
         if (!ref_img.empty()) {
             bundle.has_prnu_reference = true;
@@ -699,7 +636,7 @@ int main(int argc, char* argv[]) {
             bundle.source.findings.push_back(bundle.prnu_pce.diagnostic);
         }
     } else {
-        std::cout << "[6/6] Sem referencia externa de sensor -> operando com PRNU Nivel 1 (cego).\n";
+        std::cout << "[5/5] Sem referencia externa de sensor -> operando sem PRNU Nivel 2.\n";
     }
 
     // Fusão probabilística final
@@ -715,7 +652,6 @@ int main(int argc, char* argv[]) {
     cv::imwrite(out_dir + "/ela_heatmap.png", bundle.spatial.ela.ela_anomaly_heatmap_bgr);
     cv::imwrite(out_dir + "/ycbcr_heatmap.png", bundle.spatial.ycbcr.chroma_corr_heatmap_bgr);
     cv::imwrite(out_dir + "/cfa_spectrum.png", bundle.source.cfa.cfa_spectrum_heatmap_bgr);
-    cv::imwrite(out_dir + "/fft_residual.png", fft_heatmap_bgr);
 
     std::string json_out = out_dir + "/laudo_pericial.json";
     std::string html_out = out_dir + "/laudo_pericial.html";

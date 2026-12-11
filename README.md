@@ -20,7 +20,7 @@ Em conformidade com as diretrizes da **ABNT NBR ISO/IEC 27037** e da **ENFSI**, 
 | **`DctForensics`** | Leitura direta de coeficientes AC quantizados, DFT 1D (efeito pente), Lei de Benford e Mapa Bayesiano (BPPM $8\times 8$) | Identifica dupla compressão JPEG e localiza regiões recortadas/coladas (*splicing*). |
 | **`SpatialForensics`** | *Error Level Analysis* (ELA) robusto (Mediana/MAD) e correlação de Pearson de resíduos SRM no espaço $YCbCr$ | Detecta inserções sem perdas e o acoplamento cromático típico de decodificadores neurais (VAE/GAN). |
 | **`SourceClassifier`** | Algoritmo *Expectation-Maximization* (EM) para filtro Bayer (CFA), piso de ruído plano ($\sigma_{\text{flat}}$) e anisotropia 1D | Classifica probabilisticamente se a mídia veio de **Câmera**, **Scanner** ou **Print**. |
-| **`PrnuExtractor`** | Transformada Wavelet 2D (`db4`), filtro adaptativo de Mihcak, FFT 2D residual e correlação **PCE** com alinhamento de *crops* e rotações | Vincula a prova a um sensor físico específico (PRNU Nível 2) e detecta picos espectrais de *upsampling* de IA. |
+| **`PrnuExtractor`** | Transformada Wavelet 2D (`db4`), filtro adaptativo de Mihcak e correlação **PCE** com alinhamento de *crops* e rotações | Vincula a prova a um sensor físico específico (PRNU Nível 2) e detecta perda local de assinatura do sensor. |
 | **`FusionEngine`** | Atenuação dinâmica por compressão $\gamma(Q)$, multiplicadores de veto $\Phi_{\text{veto}}$ e ancoragem epistêmica $\kappa$ | Pondera as evidências conforme o nível de degradação JPEG e evita falsos positivos. |
 
 ---
@@ -120,8 +120,7 @@ laudo_caso_01/
 ├── ela_amplificada.png      # Diferença de compressão ELA amplificada (15x)
 ├── ela_heatmap.png          # Mapa Z-score de anomalias espaciais locais
 ├── ycbcr_heatmap.png        # Mapa de correlação cromática YCbCr (detecção de IA)
-├── cfa_spectrum.png         # Espectro FFT 2D do mapa EM (periodicidade Bayer)
-└── fft_residual.png         # Espectro FFT 2D do ruído residual Wavelet (upsampling IA)
+└── cfa_spectrum.png         # Espectro FFT 2D do mapa EM (periodicidade Bayer)
 ```
 
 ---
