@@ -261,7 +261,9 @@ ElaInternal runElaInternal(const cv::Mat& bgr_image, int jpeg_quality, bool is_s
     return out;
 }
 
-YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image, bool is_screen_capture) {
+YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image,
+                               bool is_screen_capture,
+                               bool is_lossless_non_camera) {
     YcbcrInternal out;
     YcbcrNoiseResult& res = out.result;
 
@@ -277,33 +279,24 @@ YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image, bool is_screen_capture)
     cv::compare(min_rgb, 5, unsaturated_lo, cv::CMP_GE);
     cv::bitwise_and(unsaturated_hi, unsaturated_lo, valid_rgb_mask);
 
-    // Base ortogonal luminância-crominância (Ohta): L=(R+G+B)/sqrt(3), O1=(R-B)/sqrt(2), O2=(R-2G+B)/sqrt(6)
-    // A matriz BT.601 (BGR2YCrCb) não é ortogonal e induz correlação espúria ~ -0.45 entre Y e Cb
-    // em PNGs sem perdas (Scanner/Print) mesmo com ruído RGB perfeitamente independente!
-    cv::Mat b_64f, g_64f, r_64f;
-    bgr_ch[0].convertTo(b_64f, CV_64F);
-    bgr_ch[1].convertTo(g_64f, CV_64F);
-    bgr_ch[2].convertTo(r_64f, CV_64F);
+    cv::Mat ycrcb, ycrcb_64f;
+    cv::cvtColor(bgr_image, ycrcb, cv::COLOR_BGR2YCrCb);
+    ycrcb.convertTo(ycrcb_64f, CV_64F);
 
-    constexpr double INV_SQRT3 = 0.5773502691896258;
-    constexpr double INV_SQRT2 = 0.7071067811865475;
-    constexpr double INV_SQRT6 = 0.4082482904638630;
+    std::vector<cv::Mat> ch(3);
+    cv::split(ycrcb_64f, ch);
 
-    cv::Mat ch_Y  = (r_64f + g_64f + b_64f) * INV_SQRT3;
-    cv::Mat ch_Cr = (r_64f - b_64f) * INV_SQRT2;
-    cv::Mat ch_Cb = (r_64f - 2.0 * g_64f + b_64f) * INV_SQRT6;
-
-    cv::Mat res_Y  = extractSrmResidualInternal(ch_Y);
-    cv::Mat res_Cr = extractSrmResidualInternal(ch_Cr);
-    cv::Mat res_Cb = extractSrmResidualInternal(ch_Cb);
+    cv::Mat res_Y  = extractSrmResidualInternal(ch[0]);
+    cv::Mat res_Cr = extractSrmResidualInternal(ch[1]);
+    cv::Mat res_Cb = extractSrmResidualInternal(ch[2]);
 
     // Em Print de tela, a reamostragem GPU/subpixel acopla Y e Cb/Cr nas bordas suaves;
     // exigir gradiente mais baixo (22.0) evita falsos positivos na folhagem reescalada.
     const double grad_cutoff = is_screen_capture ? 22.0 : 35.0;
 
     cv::Mat gx, gy, grad_y, smooth_mask, clean_mask;
-    cv::Sobel(ch_Y, gx, CV_64F, 1, 0, 3);
-    cv::Sobel(ch_Y, gy, CV_64F, 0, 1, 3);
+    cv::Sobel(ch[0], gx, CV_64F, 1, 0, 3);
+    cv::Sobel(ch[0], gy, CV_64F, 0, 1, 3);
     cv::magnitude(gx, gy, grad_y);
     cv::compare(grad_y, grad_cutoff, smooth_mask, cv::CMP_LT);
     cv::bitwise_and(smooth_mask, valid_rgb_mask, clean_mask);
@@ -314,8 +307,10 @@ YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image, bool is_screen_capture)
     res.corr_cr_cb = computeMaskedPearsonCorrelation(res_Cr, res_Cb, clean_mask, global_valid);
 
     res.max_luma_chroma_corr = std::max(std::abs(res.corr_y_cr), std::abs(res.corr_y_cb));
-    const double global_ai_thresh = is_screen_capture ? 0.44 : 0.28;
-    res.global_ai_synthesis_suspect = (res.max_luma_chroma_corr > global_ai_thresh);
+    // Em captura de tela (UI com áreas chapadas + anti-aliasing ClearType), a correlação global
+    // entre Y e Cb frequentemente chega a ~0.99 naturalmente, não indicando decodificador de IA.
+    const double global_ai_thresh = is_lossless_non_camera ? 0.52 : 0.28;
+    res.global_ai_synthesis_suspect = (!is_screen_capture && res.max_luma_chroma_corr > global_ai_thresh);
 
     const int min_dim = std::min(bgr_image.rows, bgr_image.cols);
     const int win = std::clamp(min_dim / 48, 16, 48);
@@ -354,10 +349,12 @@ YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image, bool is_screen_capture)
                          all_map_corrs.end());
         double global_map_median = all_map_corrs[all_map_corrs.size() / 2];
 
-        // Limiares mais brandos quando a imagem é uma captura de tela (Print)
-        const double min_win_corr      = is_screen_capture ? 0.46 : 0.24;
-        const double min_bg_contrast   = is_screen_capture ? 0.34 : 0.18;
-        const double abs_high_corr     = is_screen_capture ? 0.74 : 0.58;
+        // Limiares calibrados: evita falsos positivos em áreas desfocadas de câmeras 12-16 MP (picos ~0.28-0.32)
+        // mantendo alta sensibilidade a inserções/inpainting reais (picos >= 0.40..1.00)
+        const bool relax_local = (is_screen_capture || is_lossless_non_camera);
+        const double min_win_corr      = relax_local ? 0.50 : 0.24;
+        const double min_bg_contrast   = relax_local ? 0.36 : 0.18;
+        const double abs_high_corr     = relax_local ? 0.78 : 0.58;
 
         const int bg_rad = 4;
         std::vector<double> bg_vals;
@@ -464,12 +461,13 @@ YcbcrInternal runYcbcrInternal(const cv::Mat& bgr_image, bool is_screen_capture)
 
 SpatialForensicReport SpatialForensics::analyze(const cv::Mat& bgr_image,
                                                 int ela_jpeg_quality,
-                                                bool is_screen_capture) {
+                                                bool is_screen_capture,
+                                                bool is_lossless_non_camera) {
     CV_Assert(!bgr_image.empty() && bgr_image.channels() == 3);
 
     SpatialForensicReport report;
     ElaInternal ela_int = runElaInternal(bgr_image, ela_jpeg_quality, is_screen_capture);
-    YcbcrInternal ycbcr_int = runYcbcrInternal(bgr_image, is_screen_capture);
+    YcbcrInternal ycbcr_int = runYcbcrInternal(bgr_image, is_screen_capture, is_lossless_non_camera);
 
     report.ela = ela_int.result;
     report.ycbcr = ycbcr_int.result;
@@ -525,7 +523,8 @@ SpatialForensicReport SpatialForensics::analyze(const cv::Mat& bgr_image,
 
     if (report.ela.local_manipulation_detected) {
         double ela_pen = std::min(0.48, 0.30 + report.ela.local_anomaly_ratio * 2.5);
-        if (is_screen_capture) ela_pen *= 0.45;
+        // Em prints de UI (ex.: mensageiros), bordas nítidas de texto sobre fundo chapado geram ELA > 0 naturalmente
+        if (is_screen_capture) ela_pen = std::min(0.18, ela_pen * 0.35);
         score -= ela_pen;
     }
 
@@ -538,7 +537,8 @@ SpatialForensicReport SpatialForensics::analyze(const cv::Mat& bgr_image,
             // Penalidade suave em capturas de tela para acomodar filtragem subpixel/bicúbica
             double print_penalty = std::min(0.20, 0.08 + std::max(0.0, ycbcr_int.cluster_peak_corr - 0.45) * 0.35);
             score -= print_penalty;
-        } else {
+        } else if (spatially_colocalized || ycbcr_int.cluster_peak_corr >= 0.38 ||
+                   report.ycbcr.local_ai_inpaint_ratio >= 0.03) {
             double intensity_bonus = std::max(0.0, ycbcr_int.cluster_peak_corr - 0.30) * 0.90;
             double contrast_bonus  = std::max(0.0, ycbcr_int.cluster_contrast - 0.20) * 0.95;
             double density_bonus   = ycbcr_int.cluster_density * 0.16;
@@ -546,6 +546,10 @@ SpatialForensicReport SpatialForensics::analyze(const cv::Mat& bgr_image,
 
             double penalty = std::min(0.76, 0.28 + intensity_bonus + contrast_bonus + density_bonus + cluster_bonus);
             score -= penalty;
+        } else {
+            // Aglomerado muito pequeno e de pico baixo (< 0.38) sem confirmação de ELA:
+            // comum em desfoque óptico/folhagem de câmeras 12-16 MP -> penalidade leve
+            score -= 0.08;
         }
     }
 
@@ -591,5 +595,5 @@ double SpatialForensics::computePearsonCorrelation(const cv::Mat& mat_a, const c
 }
 
 YcbcrNoiseResult SpatialForensics::analyzeYcbcrNoiseCorrelation(const cv::Mat& bgr_image) {
-    return runYcbcrInternal(bgr_image, false).result;
+    return runYcbcrInternal(bgr_image, false, false).result;
 }

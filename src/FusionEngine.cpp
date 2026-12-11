@@ -64,36 +64,14 @@ double FusionEngine::computeSourceScore(const ForensicEvidenceBundle& bundle,
     return std::clamp(0.50 + 0.45 * certainty * max_p, 0.50, 0.95);
 }
 
-double FusionEngine::computeAiSpectralScore(double fft_peak_zscore,
-                                            int image_width,
-                                            int image_height,
-                                            std::vector<std::string>& notes) {
-    double total_pixels = std::max(
-        1024.0,
-        static_cast<double>(image_width) * static_cast<double>(image_height)
-    );
-    double adaptive_z_thresh = std::sqrt(2.0 * std::log(total_pixels / 2.0)) + 0.55;
-
-    if (fft_peak_zscore <= adaptive_z_thresh) {
-        return 1.0;
-    }
-
-    double score = std::clamp(1.0 - (fft_peak_zscore - adaptive_z_thresh) / 6.0, 0.05, 1.0);
-    notes.push_back(
-        "Anomalia espectral no domínio FFT 2D (Z-Score = " +
-        std::to_string(fft_peak_zscore) +
-        " > limiar adaptativo " + std::to_string(adaptive_z_thresh) +
-        "): possível assinatura periódica de upsampling/síntese."
-    );
-    return score;
-}
-
 double FusionEngine::computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
                                            std::vector<std::string>& veto_notes) {
     double veto = 1.0;
 
     const bool is_print_context = (bundle.declared_source == DeclaredSource::PRINT ||
                                    bundle.source.inferred_source == DeclaredSource::PRINT);
+    const bool is_scanner_context = (bundle.declared_source == DeclaredSource::SCANNER ||
+                                     bundle.source.inferred_source == DeclaredSource::SCANNER);
 
     // 1. Assinatura explícita de gerador de IA nos metadados XMP/EXIF/IPTC
     if (bundle.metadata.has_ai_source_tag) {
@@ -122,10 +100,25 @@ double FusionEngine::computeVetoMultiplier(const ForensicEvidenceBundle& bundle,
     }
 
     // 4. Síntese global por IA detectada pela correlação cromática YCbCr
-    const double global_ycbcr_veto_thresh = is_print_context ? 0.48 : 0.35;
-    if (bundle.spatial.ycbcr.max_luma_chroma_corr > global_ycbcr_veto_thresh) {
+    // Em capturas de tela (UI com fundo chapado + texto anti-aliased), não aplica veto cromático global;
+    // em PNG sem perdas de Scanner, BT.601 possui piso teórico ~0.45 sob ruído RGB independente.
+    const bool is_lossless_scanner = (!bundle.metadata.is_valid_jpeg && is_scanner_context);
+    const double global_ycbcr_veto_thresh = is_lossless_scanner ? 0.52 : 0.35;
+    if (!is_print_context && bundle.spatial.ycbcr.max_luma_chroma_corr > global_ycbcr_veto_thresh) {
         veto *= 0.35;
         veto_notes.push_back("VETO CROMÁTICO: Forte acoplamento de ruído YCbCr característico de decodificador neural.");
+    }
+
+    // 4b. Inconsistência de formato: foto declarada como Câmera Digital salva em PNG sem EXIF/XMP
+    // (câmeras físicas gravam JPEG/RAW com EXIF; PNG sem EXIF indica re-exportação em software editor)
+    if (bundle.mode == AnalysisMode::DECLARED &&
+        bundle.declared_source == DeclaredSource::CAMERA &&
+        bundle.metadata.is_valid_png &&
+        !bundle.metadata.has_exif && !bundle.metadata.has_xmp) {
+        veto *= 0.72;
+        veto_notes.push_back(
+            "RESSALVA DE RE-EXPORTAÇÃO: Imagem declarada como Câmera Digital em formato PNG sem metadados EXIF/XMP."
+        );
     }
 
     // 5. Falha global de correlação física PRNU quando uma referência foi fornecida
@@ -207,7 +200,7 @@ FinalForensicVerdict FusionEngine::evaluate(const ForensicEvidenceBundle& bundle
         verdict.consolidated_findings.push_back(
             "ATENUAÇÃO POR ALTA COMPRESSÃO: Qualidade JPEG estimada em " +
             std::to_string(bundle.metadata.estimated_jpeg_quality) +
-            "%. Pesos dos testes físicos (CFA/PRNU/FFT) reduzidos para fator gamma = " +
+            "%. Pesos dos testes físicos (CFA/PRNU) reduzidos para fator gamma = " +
             std::to_string(gamma) + "."
         );
     }
@@ -246,16 +239,6 @@ FinalForensicVerdict FusionEngine::evaluate(const ForensicEvidenceBundle& bundle
                    src_score,
                    src_base_weight,
                    1.00,
-                   true);
-
-    double fft_score = computeAiSpectralScore(bundle.fft_peak_zscore,
-                                              bundle.metadata.image_width,
-                                              bundle.metadata.image_height,
-                                              verdict.consolidated_findings);
-    registerModule("Análise Espectral FFT 2D (Artefatos de IA)",
-                   fft_score,
-                   0.85,
-                   0.95,
                    true);
 
     if (bundle.has_prnu_reference) {

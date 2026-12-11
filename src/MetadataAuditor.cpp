@@ -474,6 +474,10 @@ void MetadataAuditor::inspectExifAndXmp(const std::string& filepath, MetadataAud
 
         std::string exposure = getExifStr("Exif.Photo.ExposureTime");
         std::string iso = getExifStr("Exif.Photo.ISOSpeedRatings");
+        if (!result.camera_make.empty() || !result.camera_model.empty() || !exposure.empty() || !iso.empty()) {
+            result.has_camera_tags = true;
+        }
+
         std::string orient_str = getExifStr("Exif.Image.Orientation");
         if (!orient_str.empty()) {
             try {
@@ -507,14 +511,6 @@ void MetadataAuditor::inspectExifAndXmp(const std::string& filepath, MetadataAud
                         );
                     }
                 }
-            }
-        }
-
-        if (!result.camera_make.empty() || !result.camera_model.empty() || !exposure.empty() || !iso.empty()) {
-            result.has_camera_tags = true;
-            // Se houver tags de câmera (exposição/ISO/modelo), EXIF 300 DPI pode ser apenas padrão de impressão da câmera
-            if (result.has_scanner_dpi && result.png_dpi <= 0) {
-                result.has_scanner_dpi = false;
             }
         }
 
@@ -648,10 +644,9 @@ void MetadataAuditor::computeScoreAndFlags(MetadataAuditResult& result) {
         score = 0.45;
         result.confidence_weight = 0.35;
     } else if (result.is_valid_png && !has_provenance_metadata) {
-        // PNG contendo chunks estruturais (ex.: pHYs de Scanner ou Print) sem EXIF/XMP:
-        // neutro (delegando a validação principal aos sinais físicos)
-        score = (result.has_scanner_dpi || result.has_screen_dpi) ? 0.72 : 0.55;
-        result.confidence_weight = (result.has_scanner_dpi || result.has_screen_dpi) ? 0.45 : 0.55;
+        // PNG com pHYs de tela (Print) é esperado; já PNG sem EXIF/XMP com 300 DPI pode ser Scanner ou re-exportação
+        score = result.has_screen_dpi ? 0.75 : 0.55;
+        result.confidence_weight = result.has_screen_dpi ? 0.45 : 0.55;
         if (!result.has_scanner_dpi && !result.has_screen_dpi) {
             result.findings.push_back(
                 "Arquivo em formato PNG sem metadados originais de câmera (EXIF/XMP ausentes): indício de re-exportação."

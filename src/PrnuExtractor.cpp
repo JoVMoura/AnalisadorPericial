@@ -78,7 +78,7 @@ LocalPrnuCheck checkLocalPrnuConsistency(const cv::Mat& W_aligned, const cv::Mat
     LocalPrnuCheck out;
     const int H = W_aligned.rows;
     const int W = W_aligned.cols;
-    const int blk = 96;
+    const int blk = 64;
 
     const int bh = H / blk;
     const int bw = W / blk;
@@ -159,7 +159,7 @@ LocalPrnuCheck checkLocalPrnuConsistency(const cv::Mat& W_aligned, const cv::Mat
     double med_smooth_pce = smooth_pces[smooth_pces.size() / 2];
 
     // Exige assinatura PRNU forte nas áreas suaves de fundo
-    if (med_smooth_pce < 6.0) return out;
+    if (med_smooth_pce < 4.5) return out;
 
     int total_absent = 0;
     for (int r = 0; r < bh; ++r) {
@@ -172,7 +172,7 @@ LocalPrnuCheck checkLocalPrnuConsistency(const cv::Mat& W_aligned, const cv::Mat
         }
     }
 
-    // Exige um aglomerado compacto (fill ratio >= 0.45) de pelo menos 5 blocos contíguos
+    // Exige um aglomerado compacto (fill ratio >= 0.45) de pelo menos 4 blocos 64x64 contíguos
     cv::Mat labels, stats, centroids;
     int num_labels = cv::connectedComponentsWithStats(dropout_mask, labels, stats, centroids, 8, CV_32S);
     int max_compact_cluster = 0;
@@ -189,7 +189,7 @@ LocalPrnuCheck checkLocalPrnuConsistency(const cv::Mat& W_aligned, const cv::Mat
     out.evaluated_blocks = static_cast<int>(smooth_pces.size());
     out.absent_blocks = max_compact_cluster;
     out.absent_ratio = static_cast<double>(total_absent) / std::max(1, out.evaluated_blocks);
-    out.local_tampering_detected = (max_compact_cluster >= 5 && out.absent_ratio < 0.50);
+    out.local_tampering_detected = (max_compact_cluster >= 4 && out.absent_ratio < 0.50);
     return out;
 }
 

@@ -590,8 +590,10 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
     }
 
     // Evidência 4: Anisotropia de varredura linear 1D (Scanner) vs. Isotropia 2D (Câmera)
+    // Câmeras CMOS reais podem apresentar leve row-banding (1D ~ 2..6), enquanto scanners lineares
+    // exibem anisotropia direcional muito superior (> 12.0).
     if (result.flat_region_noise_std >= 0.18) {
-        if (!result.cfa.cfa_grid_detected && result.scanner_1d_anisotropy > 2.8) {
+        if (!result.cfa.cfa_grid_detected && result.scanner_1d_anisotropy > 12.0) {
             logit_scanner += 3.2;
             logit_camera  -= 1.6;
             logit_print   -= 1.4;
@@ -599,7 +601,7 @@ void SourceClassifier::computeClassProbabilitiesAndScore(DeclaredSource declared
                 "Ruído unidimensional anisotrópico detectado (razão 1D = " +
                 std::to_string(result.scanner_1d_anisotropy) + "): compatível com sensor de varredura linear (Scanner)."
             );
-        } else if (result.scanner_1d_anisotropy < 1.8 && !has_scanner_dpi) {
+        } else if (result.scanner_1d_anisotropy < 6.0 && !has_scanner_dpi) {
             logit_scanner -= 2.2;
             if (!has_screen_dpi) {
                 logit_camera += 1.4;
