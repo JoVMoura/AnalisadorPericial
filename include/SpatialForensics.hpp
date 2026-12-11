@@ -42,7 +42,8 @@ class SpatialForensics {
 public:
     static SpatialForensicReport analyze(const cv::Mat& bgr_image,
                                          int ela_jpeg_quality = 90,
-                                         bool is_screen_capture = false);
+                                         bool is_screen_capture = false,
+                                         bool is_lossless_non_camera = false);
 
     static ElaAnalysisResult computeELA(const cv::Mat& bgr_image, int jpeg_quality = 90);
     static cv::Mat extractSrmHighPassResidual(const cv::Mat& channel_64f);
