@@ -1,0 +1,97 @@
+{
+  "chain_of_custody": {
+    "file_path": "C:\\Users\\jjota\\Documents\\GitHub\\AnalisadorPericial\\Evidencias\\FotoArvoreSplicing.jpg",
+    "sha256": "0117608dbc4e6fd29f86b0153f8217720a9b0ff3a65309d2033df6560c166acd",
+    "file_size_bytes": 1711637,
+    "analysis_timestamp": "2026-12-10 20:42:21",
+    "dimensions": "4608x3072"
+  },
+  "configuration": {
+    "mode": "DECLARED",
+    "declared_source": "Camera Digital",
+    "inferred_source": "Scanner Optico",
+    "prnu_reference": "Amostra_1 (49 fotos)"
+  },
+  "verdict": {
+    "reliability_percentage": 3.6961,
+    "category_label": "BAIXA CONFIABILIDADE / FORTES INDÍCIOS DE MANIPULAÇÃO OU SÍNTESE POR IA",
+    "base_weighted_score": 0.5896,
+    "compression_attenuation_gamma": 0.8372,
+    "epistemic_certainty_kappa": 0.8766,
+    "veto_multiplier": 0.0660
+  },
+  "module_contributions": [
+    {
+      "module": "Auditoria de Metadados & DQT",
+      "raw_score": 0.4500,
+      "base_weight": 0.3500,
+      "effective_weight": 0.3386
+    },
+    {
+      "module": "Análise de Coeficientes DCT (Dupla Compressão/Splicing)",
+      "raw_score": 0.9477,
+      "base_weight": 0.9000,
+      "effective_weight": 0.8634
+    },
+    {
+      "module": "Análise Espacial (ELA) & Coerência YCbCr",
+      "raw_score": 0.0000,
+      "base_weight": 0.8500,
+      "effective_weight": 0.7600
+    },
+    {
+      "module": "Classificação Física de Origem (CFA / Ruído)",
+      "raw_score": 0.0305,
+      "base_weight": 1.1500,
+      "effective_weight": 0.9628
+    },
+    {
+      "module": "Análise Espectral FFT 2D (Artefatos de IA)",
+      "raw_score": 1.0000,
+      "base_weight": 0.8500,
+      "effective_weight": 0.7185
+    },
+    {
+      "module": "Impressão Digital do Sensor (PRNU / PCE)",
+      "raw_score": 1.0000,
+      "base_weight": 1.2500,
+      "effective_weight": 1.0465
+    }
+  ],
+  "technical_metrics": {
+    "jpeg_quality_estimated": 70,
+    "standard_ijg_dqt": true,
+    "c2pa_manifest_present": false,
+    "dct_double_compression": false,
+    "dct_benford_divergence": 0.1526,
+    "dct_local_tampering_ratio": 0.0000,
+    "ela_mean_error": 0.6968,
+    "ela_local_anomaly_ratio": 0.0013,
+    "ycbcr_corr_y_cr": -0.0564,
+    "ycbcr_corr_y_cb": 0.0912,
+    "cfa_combined_snr": 1.5816,
+    "flat_noise_std": 0.2313,
+    "scanner_1d_anisotropy": 3.9261,
+    "fft_residual_peak_zscore": 2.9752,
+    "source_probabilities": {
+      "camera": 0.0610,
+      "scanner": 0.9387,
+      "print": 0.0003
+    },
+    "prnu_pce": 1096.5593
+  },
+  "findings": [
+    "Rebaixamento por inconsistência de origem: probabilidade física da fonte declarada = 6%.",
+    "VETO DE ORIGEM: Assinatura física contradiz diretamente a fonte declarada.",
+    "VETO DE ADULTERAÇÃO LOCAL (ELA + YCbCr): Convergência co-localizada de anomalia de recompressão e quebra de ruído cromático confirma inserção/edição parcial.",
+    "Ausência total de metadados EXIF/XMP/chunks (comum em imagens re-salvas via web, WhatsApp ou prints).",
+    "Distorção na distribuição de primeiro dígito AC (Lei de Benford = 0.152554), compatível com re-quantização.",
+    "Anomalia localizada no Error Level Analysis (ELA) em 0.13% da área (Z-Score máximo = 6.507919): indício de inserção/edição local salva em formato sem perda ou re-salva.",
+    "Inconsistência cromática local em aglomerado contíguo e brilhante (10.6% da imagem, pico = 1.00): forte indício de inserção/preenchimento localizado (splicing ou AI inpainting).",
+    "CONVERGÊNCIA ESPACIAL (ELA + YCbCr): Anomalia de recompressão e quebra de ruído cromático co-localizadas na mesma região, confirmando inserção/adulteração parcial (splicing).",
+    "Periodicidade CFA residual detectada (SNR = 1.581561): grade Bayer parcialmente atenuada por compressão JPEG.",
+    "Ruído unidimensional anisotrópico detectado (razão 1D = 3.926114): compatível com sensor de varredura linear (Scanner).",
+    "CONTRADIÇÃO DE FONTE: Usuário declarou 'Câmera Digital', mas os artefatos físicos apontam para 'Scanner Óptico'.",
+    "Correspondência de sensor confirmada (PCE = 1096.559287, quadro completo)."
+  ]
+}

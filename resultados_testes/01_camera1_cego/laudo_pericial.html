@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Laudo Pericial de Integridade de Imagem Digital</title>
+<style>
+  body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #f3f4f6; color: #1f2937; margin: 0; padding: 24px; }
+  .container { max-width: 1120px; margin: 0 auto; background: #ffffff; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); padding: 32px; }
+  h1 { margin: 0 0 6px 0; font-size: 24px; color: #111827; }
+  h2 { font-size: 18px; border-bottom: 2px solid #e5e7eb; padding-bottom: 6px; margin-top: 28px; color: #1f2937; }
+  .subtitle { color: #6b7280; font-size: 14px; margin-bottom: 24px; }
+  .verdict-box { border-left: 8px solid #b45309; background: #f9fafb; padding: 20px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; }
+  .score-big { font-size: 42px; font-weight: 800; color: #b45309; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+  .card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 14px; font-size: 13.5px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13.5px; }
+  th, td { border: 1px solid #e5e7eb; padding: 10px 12px; text-align: left; }
+  th { background: #f3f4f6; font-weight: 600; }
+  .findings li { margin-bottom: 8px; line-height: 1.45; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 18px; margin-top: 14px; }
+  .fig { border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px; background: #fafafa; text-align: center; }
+  .fig img { max-width: 100%; height: auto; border-radius: 4px; }
+  .fig-cap { font-size: 12.5px; color: #4b5563; margin-top: 8px; }
+  code { background: #e5e7eb; padding: 2px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Relatorio Tecnico de Analise Forense de Imagem Digital</h1>
+  <div class="subtitle">Avaliacao Probabilistica Multicamaras (ISO/IEC 27037 &amp; ENFSI) &bull; Gerado em 2026-12-10 20:41:01</div>
+
+  <div class="verdict-box">
+    <div>
+      <div style="font-size:12px; text-transform:uppercase; letter-spacing:0.05em; color:#6b7280;">Enquadramento Probabilistico</div>
+      <div style="font-size:18px; font-weight:700; margin:4px 0;">CONFIABILIDADE MODERADA / RESSALVAS (Ausência parcial de metadados ou compressão leve)</div>
+      <div style="font-size:13px; color:#4b5563;">
+        Modo: <strong>CEGO (BLIND)</strong> |
+        Fonte Declarada: <strong>Nao Declarada (Modo Cego)</strong> |
+        Fonte Inferida: <strong>Camera Digital</strong>
+      </div>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:12px; color:#6b7280;">Indice de Confiabilidade</div>
+      <div class="score-big">83.27%</div>
+    </div>
+  </div>
+
+  <h2>1. Cadeia de Custodia e Parametros do Arquivo</h2>
+  <div class="grid-2">
+    <div class="card">
+      <strong>Arquivo Analisado:</strong> C:\Users\jjota\Documents\GitHub\AnalisadorPericial\Evidencias\FotoArvore.jpg<br>
+      <strong>Hash SHA-256:</strong> <code>2f68920f34ed57fe66283ee7de9090ed12a70364e5ea0dcba244d87b29b48863</code><br>
+      <strong>Tamanho:</strong> 8467794 bytes
+    </div>
+    <div class="card">
+      <strong>Dimensoes Reais:</strong> 4608 x 3072 px<br>
+      <strong>Qualidade JPEG Estimada:</strong> 98%<br>
+      <strong>Referencia PRNU (Nivel 2):</strong> Nenhuma (Analise Cega de Sensor - Nivel 1)
+    </div>
+  </div>
+
+  <h2>2. Matriz de Evidencias e Ponderacao Dinamica</h2>
+  <p style="font-size:13px; color:#4b5563;">
+    Fator de retencao por compressao <strong>&gamma;(Q) = 1.00</strong> |
+    Certeza epistemica <strong>&kappa; = 1.00</strong> |
+    Multiplicador de veto critico <strong>&Phi; = 1.00</strong>
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Camada Forense</th>
+        <th>Integridade Parcial (S<sub>i</sub>)</th>
+        <th>Peso Base (W<sub>0</sub>)</th>
+        <th>Peso Efetivo (W<sub>eff</sub>)</th>
+      </tr>
+    </thead>
+    <tbody>      <tr><td>Auditoria de Metadados &amp; DQT</td><td>95.00%</td><td>0.85</td><td>0.85</td></tr>
+      <tr><td>Análise de Coeficientes DCT (Dupla Compressão/Splicing)</td><td>95.00%</td><td>0.90</td><td>0.90</td></tr>
+      <tr><td>Análise Espacial (ELA) &amp; Coerência YCbCr</td><td>40.85%</td><td>0.85</td><td>0.85</td></tr>
+      <tr><td>Classificação Física de Origem (CFA / Ruído)</td><td>94.04%</td><td>0.80</td><td>0.80</td></tr>
+      <tr><td>Análise Espectral FFT 2D (Artefatos de IA)</td><td>91.57%</td><td>0.85</td><td>0.85</td></tr>
+    </tbody>
+  </table>
+
+  <h2>3. Diagnostico Pericial Consolidado</h2>
+  <ul class="findings">    <li>Anomalia espectral no domínio FFT 2D (Z-Score = 6.672066 &gt; limiar adaptativo 6.166491): possível assinatura periódica de upsampling/síntese.</li>
+    <li>Resolução EXIF indica 300 DPI sem tags de exposição de câmera: densidade óptica típica de Scanner.</li>
+    <li>Inconsistência cromática local em aglomerado contíguo e brilhante (0.97% da imagem, pico = 0.28): forte indício de inserção/preenchimento localizado (splicing ou AI inpainting).</li>
+    <li>Periodicidade de demosaicing CFA detectada via EM (SNR espectral = 10.836348): confirma interpolação de filtro Bayer.</li>
+    <li>Modo Cego: Fonte mais provável inferida = Câmera Digital (99%).</li>
+  </ul>
+
+  <h2>4. Evidencias Visuais e Mapas de Calor</h2>
+  <div class="gallery">
+    <div class="fig">
+      <img src="imagem_original.png" alt="Imagem Analisada">
+      <div class="fig-cap"><strong>Evidencia Original</strong><br>Quadro submetido a pericia.</div>
+    </div>
+    <div class="fig">
+      <img src="dct_heatmap.png" alt="Mapa DCT">
+      <div class="fig-cap"><strong>Mapa Bayesiano DCT (Blocos 8x8)</strong><br>Destaca regioes com quebra de re-quantizacao (splicing).</div>
+    </div>
+    <div class="fig">
+      <img src="ela_amplificada.png" alt="ELA Amplificado">
+      <div class="fig-cap"><strong>Error Level Analysis (ELA 15x)</strong><br>Diferenca de resposta a recompressao JPEG 90%.</div>
+    </div>
+    <div class="fig">
+      <img src="ela_heatmap.png" alt="Heatmap ELA">
+      <div class="fig-cap"><strong>Mapa de Anomalia ELA (Z-Score)</strong><br>Localiza insercoes sem perda ou edicoes locais.</div>
+    </div>
+    <div class="fig">
+      <img src="ycbcr_heatmap.png" alt="Correlacao YCbCr">
+      <div class="fig-cap"><strong>Correlacao Cromatica YCbCr</strong><br>Areas quentes indicam acoplamento neural (IA/Inpainting).</div>
+    </div>
+    <div class="fig">
+      <img src="cfa_spectrum.png" alt="Espectro CFA">
+      <div class="fig-cap"><strong>Espectro FFT do Mapa EM (CFA)</strong><br>Picos nos cantos confirmam filtro Bayer de camera.</div>
+    </div>
+    <div class="fig">
+      <img src="fft_residual.png" alt="Espectro FFT Residual">
+      <div class="fig-cap"><strong>Espectro FFT 2D do Ruido Residual</strong><br>Picos fora dos eixos indicam upsampling de redes generativas.</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

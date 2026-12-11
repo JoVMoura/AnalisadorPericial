@@ -1,0 +1,82 @@
+{
+  "chain_of_custody": {
+    "file_path": "C:\\Users\\jjota\\Documents\\GitHub\\AnalisadorPericial\\Evidencias\\printRelatorio.png",
+    "sha256": "f26ec0a57b9e9f3f0566e707a938c80e381f8513e36b289ac4c6c4cb1b42c9f3",
+    "file_size_bytes": 254618,
+    "analysis_timestamp": "2026-12-10 20:44:16",
+    "dimensions": "811x854"
+  },
+  "configuration": {
+    "mode": "DECLARED",
+    "declared_source": "Captura de Tela (Print)",
+    "inferred_source": "Captura de Tela (Print)",
+    "prnu_reference": "Nenhuma (Analise Cega de Sensor - Nivel 1)"
+  },
+  "verdict": {
+    "reliability_percentage": 29.4189,
+    "category_label": "SUSPEITA DE MANIPULAÇÃO / INCONSISTÊNCIA PERICIAL (Indícios relevantes de edição)",
+    "base_weighted_score": 0.8405,
+    "compression_attenuation_gamma": 1.0000,
+    "epistemic_certainty_kappa": 1.0000,
+    "veto_multiplier": 0.3500
+  },
+  "module_contributions": [
+    {
+      "module": "Auditoria de Metadados & DQT",
+      "raw_score": 0.7200,
+      "base_weight": 0.4500,
+      "effective_weight": 0.4500
+    },
+    {
+      "module": "Análise Espacial (ELA) & Coerência YCbCr",
+      "raw_score": 0.4687,
+      "base_weight": 0.6500,
+      "effective_weight": 0.6500
+    },
+    {
+      "module": "Classificação Física de Origem (CFA / Ruído)",
+      "raw_score": 0.9800,
+      "base_weight": 1.1500,
+      "effective_weight": 1.1500
+    },
+    {
+      "module": "Análise Espectral FFT 2D (Artefatos de IA)",
+      "raw_score": 1.0000,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8500
+    }
+  ],
+  "technical_metrics": {
+    "jpeg_quality_estimated": -1,
+    "standard_ijg_dqt": false,
+    "c2pa_manifest_present": false,
+    "dct_double_compression": false,
+    "dct_benford_divergence": 0.0000,
+    "dct_local_tampering_ratio": 0.0000,
+    "ela_mean_error": 3.7754,
+    "ela_local_anomaly_ratio": 0.0611,
+    "ycbcr_corr_y_cr": 0.3130,
+    "ycbcr_corr_y_cb": -0.9990,
+    "cfa_combined_snr": 2.4396,
+    "flat_noise_std": 1.5253,
+    "scanner_1d_anisotropy": 0.0000,
+    "fft_residual_peak_zscore": 2.8422,
+    "source_probabilities": {
+      "camera": 0.0000,
+      "scanner": 0.0000,
+      "print": 1.0000
+    },
+    "prnu_pce": -1.0000
+  },
+  "findings": [
+    "VETO CROMÁTICO: Forte acoplamento de ruído YCbCr característico de decodificador neural.",
+    "Chunk PNG pHYs indica 96 DPI: densidade típica de captura de tela (Print/Monitor).",
+    "Arquivo não é um bitstream JPEG válido; análise DCT desativada.",
+    "Anomalia localizada no Error Level Analysis (ELA) em 6.11% da área (Z-Score máximo = 210.477004): indício de inserção/edição local salva em formato sem perda ou re-salva.",
+    "Alta correlação de ruído residual entre luminância e crominância (|r_Y,C| = 0.998969): padrão estatístico típico de decodificadores de IA generativa (VAE/GAN).",
+    "Ausência de picos periódicos CFA nos cantos/eixos (SNR = 2.439613, proeminência = 2.528772): indica captura sem filtro Bayer direto (Print/Scanner) ou destruição por reamostragem.",
+    "Densidade óptica típica de monitor/tela detectada em conjunto com ausência de grade Bayer: assinatura consistente com captura de tela (Print).",
+    "Ruído espacial reamostrado sem periodicidade Bayer (std = 1.525257): compatível com fotografia re-exibida e capturada em tela (Print).",
+    "CONFIRMAÇÃO DE FONTE: Artefatos físicos compatíveis com a origem declarada (Captura de Tela (Print))."
+  ]
+}

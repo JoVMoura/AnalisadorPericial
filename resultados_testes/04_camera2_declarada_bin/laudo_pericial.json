@@ -1,0 +1,89 @@
+{
+  "chain_of_custody": {
+    "file_path": "C:\\Users\\jjota\\Documents\\GitHub\\AnalisadorPericial\\Evidencias\\FotoFlor.jpg",
+    "sha256": "4996d5fe9849e5b5233f0a84c0ec80f2058c5d88977a3f61404b0bb1581b526b",
+    "file_size_bytes": 3200425,
+    "analysis_timestamp": "2026-12-10 20:41:35",
+    "dimensions": "4320x3240"
+  },
+  "configuration": {
+    "mode": "DECLARED",
+    "declared_source": "Camera Digital",
+    "inferred_source": "Camera Digital",
+    "prnu_reference": "Amostra_2 (23 fotos)"
+  },
+  "verdict": {
+    "reliability_percentage": 95.4620,
+    "category_label": "ALTA CONFIABILIDADE (Evidências íntegras e consistentes)",
+    "base_weighted_score": 0.9664,
+    "compression_attenuation_gamma": 0.9731,
+    "epistemic_certainty_kappa": 0.9809,
+    "veto_multiplier": 1.0000
+  },
+  "module_contributions": [
+    {
+      "module": "Auditoria de Metadados & DQT",
+      "raw_score": 0.9500,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8454
+    },
+    {
+      "module": "Análise de Coeficientes DCT (Dupla Compressão/Splicing)",
+      "raw_score": 0.9314,
+      "base_weight": 0.9000,
+      "effective_weight": 0.8939
+    },
+    {
+      "module": "Análise Espacial (ELA) & Coerência YCbCr",
+      "raw_score": 0.9200,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8351
+    },
+    {
+      "module": "Classificação Física de Origem (CFA / Ruído)",
+      "raw_score": 0.9800,
+      "base_weight": 1.1500,
+      "effective_weight": 1.1190
+    },
+    {
+      "module": "Análise Espectral FFT 2D (Artefatos de IA)",
+      "raw_score": 1.0000,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8283
+    },
+    {
+      "module": "Impressão Digital do Sensor (PRNU / PCE)",
+      "raw_score": 1.0000,
+      "base_weight": 1.2500,
+      "effective_weight": 1.2163
+    }
+  ],
+  "technical_metrics": {
+    "jpeg_quality_estimated": 81,
+    "standard_ijg_dqt": false,
+    "c2pa_manifest_present": false,
+    "dct_double_compression": false,
+    "dct_benford_divergence": 0.1706,
+    "dct_local_tampering_ratio": 0.0000,
+    "ela_mean_error": 0.8429,
+    "ela_local_anomaly_ratio": 0.0004,
+    "ycbcr_corr_y_cr": -0.0609,
+    "ycbcr_corr_y_cb": 0.1150,
+    "cfa_combined_snr": 3.1136,
+    "flat_noise_std": 0.7183,
+    "scanner_1d_anisotropy": 1.3047,
+    "fft_residual_peak_zscore": 2.8872,
+    "source_probabilities": {
+      "camera": 0.9969,
+      "scanner": 0.0025,
+      "print": 0.0006
+    },
+    "prnu_pce": 1224.2736
+  },
+  "findings": [
+    "Distorção na distribuição de primeiro dígito AC (Lei de Benford = 0.170629), compatível com re-quantização.",
+    "Periodicidade CFA residual detectada (SNR = 3.113552): grade Bayer parcialmente atenuada por compressão JPEG.",
+    "CONFIRMAÇÃO DE FONTE: Artefatos físicos compatíveis com a origem declarada (Câmera Digital).",
+    "Correspondência de sensor confirmada (PCE = 1224.273632, quadro completo)."
+  ]
+}

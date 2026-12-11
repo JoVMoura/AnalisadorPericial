@@ -1,0 +1,93 @@
+{
+  "chain_of_custody": {
+    "file_path": "C:\\Users\\jjota\\Documents\\GitHub\\AnalisadorPericial\\Evidencias\\FotoArvoreGeradaIA.jpg",
+    "sha256": "ba7e3edd7c05048c4c102cdd58062dee23ec92d6494e82785af1451369cbe2f6",
+    "file_size_bytes": 3376127,
+    "analysis_timestamp": "2026-12-10 20:43:12",
+    "dimensions": "2528x1684"
+  },
+  "configuration": {
+    "mode": "DECLARED",
+    "declared_source": "Camera Digital",
+    "inferred_source": "Camera Digital",
+    "prnu_reference": "Amostra_1 (49 fotos)"
+  },
+  "verdict": {
+    "reliability_percentage": 2.9471,
+    "category_label": "BAIXA CONFIABILIDADE / FORTES INDÍCIOS DE MANIPULAÇÃO OU SÍNTESE POR IA",
+    "base_weighted_score": 0.5896,
+    "compression_attenuation_gamma": 0.9991,
+    "epistemic_certainty_kappa": 0.9994,
+    "veto_multiplier": 0.0500
+  },
+  "module_contributions": [
+    {
+      "module": "Auditoria de Metadados & DQT",
+      "raw_score": 0.0500,
+      "base_weight": 0.9500,
+      "effective_weight": 0.9498
+    },
+    {
+      "module": "Análise de Coeficientes DCT (Dupla Compressão/Splicing)",
+      "raw_score": 0.9500,
+      "base_weight": 0.9000,
+      "effective_weight": 0.8998
+    },
+    {
+      "module": "Análise Espacial (ELA) & Coerência YCbCr",
+      "raw_score": 0.6150,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8495
+    },
+    {
+      "module": "Classificação Física de Origem (CFA / Ruído)",
+      "raw_score": 0.9800,
+      "base_weight": 1.1500,
+      "effective_weight": 1.1490
+    },
+    {
+      "module": "Análise Espectral FFT 2D (Artefatos de IA)",
+      "raw_score": 1.0000,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8493
+    },
+    {
+      "module": "Impressão Digital do Sensor (PRNU / PCE)",
+      "raw_score": 0.0846,
+      "base_weight": 1.2500,
+      "effective_weight": 1.2489
+    }
+  ],
+  "technical_metrics": {
+    "jpeg_quality_estimated": 100,
+    "standard_ijg_dqt": true,
+    "c2pa_manifest_present": true,
+    "dct_double_compression": false,
+    "dct_benford_divergence": 0.1393,
+    "dct_local_tampering_ratio": 0.0000,
+    "ela_mean_error": 2.1550,
+    "ela_local_anomaly_ratio": 0.0020,
+    "ycbcr_corr_y_cr": 0.0130,
+    "ycbcr_corr_y_cb": 0.0517,
+    "cfa_combined_snr": 6.7003,
+    "flat_noise_std": 1.6411,
+    "scanner_1d_anisotropy": 3.1399,
+    "fft_residual_peak_zscore": 5.9027,
+    "source_probabilities": {
+      "camera": 0.9971,
+      "scanner": 0.0028,
+      "print": 0.0001
+    },
+    "prnu_pce": 12.6964
+  },
+  "findings": [
+    "VETO CRÍTICO: Metadados contêm assinatura explícita de geração/edição por IA.",
+    "VETO DE SENSOR (PRNU): Ruído residual incompatível com o sensor físico de referência.",
+    "Ausência total de metadados EXIF/XMP/chunks (comum em imagens re-salvas via web, WhatsApp ou prints).",
+    "MANIFESTO C2PA DECLARA MÍDIA SINTÉTICA/IA no bloco JPEG APP11 (Content Credentials).",
+    "Anomalia localizada no Error Level Analysis (ELA) em 0.19% da área (Z-Score máximo = 7.394418): indício de inserção/edição local salva em formato sem perda ou re-salva.",
+    "Periodicidade de demosaicing CFA detectada via EM (SNR espectral = 6.700283): confirma interpolação de filtro Bayer.",
+    "CONFIRMAÇÃO DE FONTE: Artefatos físicos compatíveis com a origem declarada (Câmera Digital).",
+    "Assinatura PRNU divergente ou degradada (PCE máximo = 12.696402 < limiar 60.0)."
+  ]
+}

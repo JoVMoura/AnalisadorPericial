@@ -1,0 +1,91 @@
+{
+  "chain_of_custody": {
+    "file_path": "C:\\Users\\jjota\\Documents\\GitHub\\AnalisadorPericial\\Evidencias\\FotoArvore.jpg",
+    "sha256": "2f68920f34ed57fe66283ee7de9090ed12a70364e5ea0dcba244d87b29b48863",
+    "file_size_bytes": 8467794,
+    "analysis_timestamp": "2026-12-10 20:43:34",
+    "dimensions": "4608x3072"
+  },
+  "configuration": {
+    "mode": "DECLARED",
+    "declared_source": "Camera Digital",
+    "inferred_source": "Camera Digital",
+    "prnu_reference": "Comparacao direta com .\\Evidencias\\FotoMeioEscura.jpg"
+  },
+  "verdict": {
+    "reliability_percentage": 86.5579,
+    "category_label": "ALTA CONFIABILIDADE (Evidências íntegras e consistentes)",
+    "base_weighted_score": 0.8661,
+    "compression_attenuation_gamma": 0.9987,
+    "epistemic_certainty_kappa": 0.9991,
+    "veto_multiplier": 1.0000
+  },
+  "module_contributions": [
+    {
+      "module": "Auditoria de Metadados & DQT",
+      "raw_score": 0.9500,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8498
+    },
+    {
+      "module": "Análise de Coeficientes DCT (Dupla Compressão/Splicing)",
+      "raw_score": 0.9500,
+      "base_weight": 0.9000,
+      "effective_weight": 0.8997
+    },
+    {
+      "module": "Análise Espacial (ELA) & Coerência YCbCr",
+      "raw_score": 0.4085,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8493
+    },
+    {
+      "module": "Classificação Física de Origem (CFA / Ruído)",
+      "raw_score": 0.9800,
+      "base_weight": 1.1500,
+      "effective_weight": 1.1485
+    },
+    {
+      "module": "Análise Espectral FFT 2D (Artefatos de IA)",
+      "raw_score": 0.9157,
+      "base_weight": 0.8500,
+      "effective_weight": 0.8489
+    },
+    {
+      "module": "Impressão Digital do Sensor (PRNU / PCE)",
+      "raw_score": 0.9211,
+      "base_weight": 1.2500,
+      "effective_weight": 1.2484
+    }
+  ],
+  "technical_metrics": {
+    "jpeg_quality_estimated": 98,
+    "standard_ijg_dqt": false,
+    "c2pa_manifest_present": false,
+    "dct_double_compression": false,
+    "dct_benford_divergence": 0.1867,
+    "dct_local_tampering_ratio": 0.0000,
+    "ela_mean_error": 1.8356,
+    "ela_local_anomaly_ratio": 0.0005,
+    "ycbcr_corr_y_cr": -0.0822,
+    "ycbcr_corr_y_cb": 0.1391,
+    "cfa_combined_snr": 10.8363,
+    "flat_noise_std": 0.5348,
+    "scanner_1d_anisotropy": 2.9337,
+    "fft_residual_peak_zscore": 6.6721,
+    "source_probabilities": {
+      "camera": 0.9971,
+      "scanner": 0.0028,
+      "print": 0.0001
+    },
+    "prnu_pce": 82.1123
+  },
+  "findings": [
+    "Anomalia espectral no domínio FFT 2D (Z-Score = 6.672066 > limiar adaptativo 6.166491): possível assinatura periódica de upsampling/síntese.",
+    "Resolução EXIF indica 300 DPI sem tags de exposição de câmera: densidade óptica típica de Scanner.",
+    "Inconsistência cromática local em aglomerado contíguo e brilhante (0.97% da imagem, pico = 0.28): forte indício de inserção/preenchimento localizado (splicing ou AI inpainting).",
+    "Periodicidade de demosaicing CFA detectada via EM (SNR espectral = 10.836348): confirma interpolação de filtro Bayer.",
+    "CONFIRMAÇÃO DE FONTE: Artefatos físicos compatíveis com a origem declarada (Câmera Digital).",
+    "Correspondência de sensor confirmada (PCE = 82.112335, quadro completo)."
+  ]
+}
